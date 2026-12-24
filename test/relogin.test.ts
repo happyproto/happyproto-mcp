@@ -54,7 +54,10 @@ describe("signing in again while the server runs", () => {
     const api = new HappyProtoApi({
       url: API,
       session: async () => session,
-      renew: async () => (++renewals, false),
+      renew: async () => {
+        renewals++;
+        return false;
+      },
       limiter: new Limiter(1),
     });
     await expect(api.query("at.happyproto.actor.getAccount")).rejects.toThrow(

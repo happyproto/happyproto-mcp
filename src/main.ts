@@ -1,12 +1,10 @@
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
-import { fileAudit, type Tier } from "@happyview/mcp";
+import { fileAudit, normalizeUrl, type Tier } from "@happyview/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { HappyProtoApi } from "./api.ts";
-import { HappyProtoClient, type SignedIn } from "./auth/client.ts";
 import { login } from "./auth/login.ts";
-import { createHappyProtoServer } from "./server.ts";
-import { clientOf, type Settings, settingsFrom } from "./settings.ts";
+import { settingsFrom } from "./settings.ts";
+import { clientFor, serve } from "./signin.ts";
 import { SessionStorage, storeFor } from "./store.ts";
 import { VERSION } from "./version.ts";
 
@@ -22,6 +20,12 @@ Usage:
   --allow-writes        Offer tools that change things but can be undone.
   --allow-destructive   Also offer tools that can't be undone. Each asks the person first.
   --audit-log <path>    Append one JSON line per write or destructive call.
+  --confirm-in-chat     When the MCP client can't ask the person to confirm, let
+                        destructive tools answer a preview and a confirm token
+                        instead of refusing. The agent can send the token back
+                        itself: this is a pause, not the person's consent.
+  --insecure            Allow http:// URLs other than localhost, for HappyProto
+                        and project instances.
   --no-browser          With login: print the sign-in URL without opening it.
 
 Without --allow-writes, the server only reads.
@@ -43,6 +47,8 @@ async function main() {
       "allow-writes": { type: "boolean" },
       "allow-destructive": { type: "boolean" },
       "audit-log": { type: "string" },
+      "confirm-in-chat": { type: "boolean" },
+      insecure: { type: "boolean" },
       "no-browser": { type: "boolean" },
       help: { type: "boolean", short: "h" },
       version: { type: "boolean" },
@@ -52,6 +58,7 @@ async function main() {
   if (values.version) return void process.stdout.write(`${VERSION}\n`);
 
   const settings = settingsFrom(process.env, homedir());
+  normalizeUrl(settings.apiUrl, values.insecure);
   const storage = new SessionStorage(await storeFor(settings), settings.apiUrl);
   const [command, ...rest] = positionals;
 
@@ -91,48 +98,15 @@ async function main() {
   }
   if (command !== undefined) throw new Error(`Unknown command ${command}. See --help.`);
 
-  let signed: Promise<SignedIn> | undefined;
-  const current = () => {
-    signed ??= client.signedIn().then((s) => {
-      if (!s)
-        throw new Error(
-          `Not signed in to ${settings.apiUrl}. Run \`happyproto-mcp login <handle>\`.`,
-        );
-      return s;
-    });
-    signed.catch(() => {
-      signed = undefined;
-    });
-    return signed;
-  };
-  const api = new HappyProtoApi({
-    url: settings.apiUrl,
-    session: async () => (await current()).session,
-  });
-  const server = createHappyProtoServer({
-    api,
-    ticketKey: async () => {
-      const s = await current();
-      if (!s.ticketKeyPinned)
-        throw new Error("This session has no ticket key pinned. Run `happyproto-mcp login` again.");
-      return s.ticketKey;
-    },
+  const server = serve({
+    settings,
+    storage,
     tiers: tiersFor(values),
     ...(values["audit-log"] ? { audit: fileAudit(values["audit-log"]) } : {}),
+    ...(values["confirm-in-chat"] ? { confirmInChat: true } : {}),
+    ...(values.insecure ? { insecure: true } : {}),
   });
   await server.connect(new StdioServerTransport());
-}
-
-function clientFor(settings: Settings, storage: SessionStorage): HappyProtoClient {
-  const { clientKey, clientId } = clientOf(settings);
-  return new HappyProtoClient({
-    instanceUrl: settings.apiUrl,
-    clientKey,
-    clientId,
-    redirectUri: "http://127.0.0.1/oauth/callback",
-    scopes: settings.oauthScope,
-    storage,
-  });
 }
 
 main().catch((cause: unknown) => {

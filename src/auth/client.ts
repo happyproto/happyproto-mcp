@@ -74,6 +74,14 @@ export class HappyProtoClient extends HappyViewNodeClient {
     return typeof issuer === "string" ? issuer : undefined;
   }
 
+  /** Drops what a sign-in in progress stored, whether or not it finished. */
+  async forgetPending(state: string): Promise<void> {
+    const raw = await this.#storage.get(`pending-auth:${state}`);
+    const authUrl: unknown = raw ? (JSON.parse(raw) as { authUrl?: unknown }).authUrl : undefined;
+    if (typeof authUrl === "string") await this.#storage.delete(`pending-auth-url:${authUrl}`);
+    await this.#storage.delete(`pending-auth:${state}`);
+  }
+
   /** After `callback`: keeps the ticket key the session was registered with. */
   async keep(session: HappyViewSession): Promise<SignedIn> {
     const ticketKey = this.#pending;

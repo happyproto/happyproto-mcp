@@ -1,4 +1,4 @@
-import { AdminClient, type Credentials, type OutgoingRequest } from "@happyview/mcp";
+import { AdminClient, type Credentials, normalizeUrl, type OutgoingRequest } from "@happyview/mcp";
 import type { HappyProtoApi } from "./api.ts";
 import { keyProof, type P256Key, sha256b64url } from "./auth/keys.ts";
 
@@ -123,13 +123,28 @@ export class TicketCredentials implements Credentials {
 }
 
 /** An admin client for a managed project's instance, at the URL its ticket names. */
-export async function managedInstance(
+/**
+ * The admin client for one managed project. Built again when HappyProto's
+ * ticket names a different URL for the instance, as after it moves.
+ */
+export function managedInstance(
   api: HappyProtoApi,
   instance: string,
   ticketKey: () => Promise<P256Key>,
-  fetchFn?: typeof fetch,
-): Promise<AdminClient> {
+  options: { fetch?: typeof fetch; insecure?: boolean } = {},
+): () => Promise<AdminClient> {
   const credentials = new TicketCredentials(api, instance, ticketKey);
-  const { url } = await credentials.ticket();
-  return new AdminClient({ url, credentials, ...(fetchFn ? { fetch: fetchFn } : {}) });
+  let admin: AdminClient | undefined;
+  return async () => {
+    const { url } = await credentials.ticket();
+    if (admin?.url !== normalizeUrl(url, options.insecure)) {
+      admin = new AdminClient({
+        url,
+        credentials,
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+        ...(options.insecure ? { insecure: true } : {}),
+      });
+    }
+    return admin;
+  };
 }

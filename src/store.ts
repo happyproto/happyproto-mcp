@@ -97,11 +97,15 @@ export async function storeFor(s: Settings): Promise<SecretStore> {
 /**
  * The OAuth client's storage, and this server's own entries, kept together
  * as one secret per HappyProto API: its sessions hold tokens and private keys.
+ * Each write re-reads the secret first, so a sign-in saved by another process
+ * isn't overwritten with what this one read earlier.
  */
 export class SessionStorage implements StorageAdapter {
   readonly #store: SecretStore;
   readonly #account: string;
+  #raw: string | null | undefined;
   #entries: Promise<Record<string, string>> | undefined;
+  #writes: Promise<unknown> = Promise.resolve();
 
   constructor(store: SecretStore, account: string) {
     this.#store = store;
@@ -112,40 +116,65 @@ export class SessionStorage implements StorageAdapter {
     return this.#store.where;
   }
 
+  async #read(): Promise<Record<string, string>> {
+    const raw = await this.#store.get(this.#account);
+    this.#raw = raw;
+    if (raw === null) return {};
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") return parsed as Record<string, string>;
+    } catch {}
+    throw new StoreError(`the stored session in ${this.#store.where} is unreadable; sign in again`);
+  }
+
   #load(): Promise<Record<string, string>> {
-    this.#entries ??= this.#store.get(this.#account).then((raw) => {
-      if (raw === null) return {};
-      try {
-        const parsed: unknown = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") return parsed as Record<string, string>;
-      } catch {}
-      throw new StoreError(
-        `the stored session in ${this.#store.where} is unreadable; sign in again`,
-      );
+    this.#entries ??= this.#read();
+    this.#entries.catch(() => {
+      this.#entries = undefined;
     });
     return this.#entries;
+  }
+
+  #write(change: (entries: Record<string, string>) => boolean): Promise<void> {
+    const done = this.#writes.then(async () => {
+      const entries = await this.#read();
+      if (change(entries)) {
+        const raw = JSON.stringify(entries);
+        await this.#store.set(this.#account, raw);
+        this.#raw = raw;
+      }
+      this.#entries = Promise.resolve(entries);
+    });
+    this.#writes = done.catch(() => {});
+    return done;
   }
 
   async get(key: string): Promise<string | null> {
     return (await this.#load())[key] ?? null;
   }
 
-  async set(key: string, value: string): Promise<void> {
-    const entries = await this.#load();
-    entries[key] = value;
-    await this.#store.set(this.#account, JSON.stringify(entries));
+  set(key: string, value: string): Promise<void> {
+    return this.#write((entries) => {
+      entries[key] = value;
+      return true;
+    });
   }
 
-  async delete(key: string): Promise<void> {
-    const entries = await this.#load();
-    if (!(key in entries)) return;
-    delete entries[key];
-    await this.#store.set(this.#account, JSON.stringify(entries));
+  delete(key: string): Promise<void> {
+    return this.#write((entries) => {
+      if (!(key in entries)) return false;
+      delete entries[key];
+      return true;
+    });
   }
 
-  /** Forget what was read, so the next read sees a session saved by another process. */
-  reload(): void {
-    this.#entries = undefined;
+  /** Reads the secret again: whether it changed since this process last read or wrote it. */
+  async reload(): Promise<boolean> {
+    await this.#writes;
+    const before = this.#raw;
+    this.#entries = this.#read();
+    await this.#entries;
+    return this.#raw !== before;
   }
 
   async keys(): Promise<string[]> {
@@ -153,7 +182,9 @@ export class SessionStorage implements StorageAdapter {
   }
 
   async clear(): Promise<void> {
-    this.#entries = Promise.resolve({});
+    await this.#writes;
     await this.#store.delete(this.#account);
+    this.#raw = null;
+    this.#entries = Promise.resolve({});
   }
 }

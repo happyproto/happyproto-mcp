@@ -18,13 +18,18 @@ import {
 
 const LIST = { "GET /xrpc/at.happyproto.server.listInstances": { body: { instances: [PROJECT] } } };
 
-async function connect(routes: Record<string, Route>, tiers: Tier[] = ["read"]) {
+async function connect(
+  routes: Record<string, Route>,
+  tiers: Tier[] = ["read"],
+  confirmInChat = tiers.includes("destructive"),
+) {
   const fake = await fakeHappyProto({ ...LIST, ...routes });
   const server = createHappyProtoServer({
     api: fake.api,
     ticketKey: async () => fake.ticketKey,
     tiers: new Set(tiers),
     fetch: fake.fetch,
+    confirmInChat,
   });
   const client = new Client({ name: "test", version: "0" });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -157,6 +162,30 @@ describe("managed instances", () => {
     }),
   });
 
+  it("follows the instance to the URL a new ticket names", async () => {
+    const urls = [INSTANCE, "https://moved.example.test"];
+    const { client, seen } = await connect({
+      [`POST /xrpc/${TICKET_METHOD}`]: () => ({
+        body: {
+          ticket: ticketFor(now, 1, `t${urls.length}`),
+          expiresAt: now + 1,
+          audience: `hpy:instance:${PROJECT.id}`,
+          url: urls.length > 1 ? urls.shift()! : urls[0]!,
+        },
+      }),
+      "GET instance /admin/lexicons": { body: { lexicons: [] } },
+      "GET /admin/lexicons": { body: { lexicons: [] } },
+    });
+    const call = () =>
+      client.callTool({ name: "lexicons_list", arguments: { project: "my-appview" } });
+    expect((await call()).isError).toBeFalsy();
+    expect((await call()).isError).toBeFalsy();
+    const origins = seen
+      .filter((s) => s.url.pathname === "/admin/lexicons")
+      .map((s) => s.url.origin);
+    expect(origins).toEqual([INSTANCE, "https://moved.example.test"]);
+  });
+
   it("reaches a project's instance with a ticket and a proof per request", async () => {
     const ticket = ticketFor(now);
     const { client, seen, ticketKey, dpopKey } = await connect({
@@ -200,13 +229,20 @@ describe("managed instances", () => {
       {
         ...routes([ticketFor(now)]),
         "GET instance /admin/project": { status: 404, body: { error: "NoProject" } },
+        "GET instance /admin/scripts/xrpc.query%3Acom.example.get": {
+          status: 404,
+          body: { error: "NotFound" },
+        },
         "POST instance /admin/scripts": { body: { id: "xrpc.query:com.example.get" } },
       },
-      ["read", "write"],
+      ["read", "write", "destructive"],
     );
+    const args = { project: "my-appview", id: "xrpc.query:com.example.get", body: "return {}" };
+    const asked = out(await client.callTool({ name: "script_put", arguments: args }));
+    expect(asked.preview).toContain("Creates the script");
     const r = await client.callTool({
       name: "script_put",
-      arguments: { project: "my-appview", id: "xrpc.query:com.example.get", body: "return {}" },
+      arguments: { ...args, confirm: asked.confirm },
     });
     expect(r.isError, text(r)).toBeFalsy();
     const post = seen.find((s) => s.method === "POST" && s.url.origin === INSTANCE)!;
@@ -314,7 +350,10 @@ describe("project changes", () => {
   it("hands a Checkout link to the person instead of paying", async () => {
     const { client } = await connect(
       {
-        "GET /xrpc/at.happyproto.server.listPlans": { body: { plans: [] } },
+        "GET /xrpc/at.happyproto.server.checkSlug": { body: { available: true } },
+        "GET /xrpc/at.happyproto.server.listPlans": {
+          body: { plans: [{ id: "starter", name: "Starter", priceCents: 1500, currency: "usd" }] },
+        },
         "POST /xrpc/at.happyproto.server.createInstance": {
           body: {
             reservation: { id: "r1" },
@@ -333,5 +372,47 @@ describe("project changes", () => {
     expect(text(done)).toContain(
       "Give the person this Checkout link to open themselves: https://checkout.example.test/c/1",
     );
+  });
+
+  it("checks the slug before asking to create a project", async () => {
+    const { client, seen } = await connect(
+      {
+        "GET /xrpc/at.happyproto.server.checkSlug": {
+          body: { available: false, reason: "taken" },
+        },
+      },
+      all,
+    );
+    const r = await client.callTool({
+      name: "project_create",
+      arguments: { slug: "new-view", plan: "starter" },
+    });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toMatch(/^SlugUnavailable: new-view isn't available: taken/);
+    expect(seen.some((s) => s.url.pathname.endsWith("createInstance"))).toBe(false);
+  });
+
+  it("refuses to create a project when the plan's price changed since the preview", async () => {
+    let cents = 1500;
+    const { client, seen } = await connect(
+      {
+        "GET /xrpc/at.happyproto.server.checkSlug": { body: { available: true } },
+        "GET /xrpc/at.happyproto.server.listPlans": () => ({
+          body: { plans: [{ id: "starter", name: "Starter", priceCents: cents }] },
+        }),
+      },
+      all,
+    );
+    const args = { slug: "new-view", plan: "starter" };
+    const first = await client.callTool({ name: "project_create", arguments: args });
+    expect(out(first).preview).toContain("Starter (15.00 USD a month)");
+    cents = 2500;
+    const r = await client.callTool({
+      name: "project_create",
+      arguments: { ...args, confirm: out(first).confirm },
+    });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain("price changed since the preview");
+    expect(seen.some((s) => s.url.pathname.endsWith("createInstance"))).toBe(false);
   });
 });

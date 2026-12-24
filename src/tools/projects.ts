@@ -1,5 +1,6 @@
 import { AdminError } from "@happyview/mcp";
 import { z } from "zod";
+import type { HappyProtoApi } from "../api.ts";
 import {
   asObject,
   describeProject,
@@ -286,6 +287,14 @@ interface Plan {
   currency?: string;
 }
 
+async function planOf(api: HappyProtoApi, id: string): Promise<Plan> {
+  const plans = await api.query<{ plans?: Plan[] }>("at.happyproto.server.listPlans");
+  const plan = plans.plans?.find((x) => x.id === id);
+  if (!plan)
+    throw new AdminError("NotFound", `There's no plan ${id}. plans_list shows them.`, 404, false);
+  return plan;
+}
+
 const price = (p: Plan | undefined) =>
   p?.priceCents === undefined
     ? "price unknown"
@@ -373,11 +382,28 @@ export const projectCreate = tool({
       .describe("Per-project billing: false asks for the account's one card-free trial."),
   },
   preview: async ({ api }, { slug, plan, organization, with_card }) => {
-    const plans = await api.query<{ plans?: Plan[] }>("at.happyproto.server.listPlans");
-    const to = plans.plans?.find((x) => x.id === plan);
-    return `Creates project ${slug} on ${to?.name ?? plan} (${price(to)})${organization ? ` in organization ${organization}` : ""}${with_card ? "" : ", as the account's card-free trial"}.`;
+    const free = await api.query("at.happyproto.server.checkSlug", { slug });
+    if (free.available !== true)
+      throw new AdminError(
+        "SlugUnavailable",
+        `${slug} isn't available${typeof free.reason === "string" ? `: ${free.reason}` : ""}.`,
+        undefined,
+        false,
+      );
+    const to = await planOf(api, plan);
+    return {
+      text: `Creates project ${slug} on ${to.name ?? plan} (${price(to)})${organization ? ` in organization ${organization}` : ""}${with_card ? "" : ", as the account's card-free trial"}.`,
+      pin: price(to),
+    };
   },
-  run: async ({ api }, { slug, plan, organization, with_card }) => {
+  run: async ({ api, pin }, { slug, plan, organization, with_card }) => {
+    if (price(await planOf(api, plan)) !== pin)
+      throw new AdminError(
+        "Conflict",
+        "The plan's price changed since the preview. Call again without confirm to review it.",
+        undefined,
+        false,
+      );
     const out = await api.procedure("at.happyproto.server.createInstance", {
       slug,
       plan,

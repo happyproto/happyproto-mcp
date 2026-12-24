@@ -47,11 +47,13 @@ Your own role still applies on top: a project member can't do what only its owne
 
 ## Safety
 
-- Every destructive tool asks the person first. When the MCP client can ask questions itself, the server asks there. Otherwise the first call answers a preview and a confirm token, and the change happens only when the call is repeated with that token. A token works once, for that exact call, for 5 minutes, and a confirmed project change acts on the project the preview named, even if a slug changes hands in between.
+- Every destructive tool asks the person first, through the MCP client's own prompt (elicitation), and a confirmed project change acts on the project the preview named, even if a slug changes hands in between. Creating a project checks the slug first and goes ahead only at the price the preview showed. If the person declines, or the question can't be asked, nothing changes.
+- If the MCP client can't ask questions, destructive tools refuse to run. `--confirm-in-chat` changes that: the first call answers a preview and a confirm token, and the change happens when the call is repeated with that token. A token works once, for that exact call, for 5 minutes. This isn't a check by a person. The agent sees the token and can send it back without asking anyone, so use it only with an agent you trust to show the preview and wait.
 - The server never pays for anything. When a new project needs a card, `project_create` answers a Checkout link for the person to open themselves. Only the person accepts terms, in the dashboard.
 - It never shows secrets: tokens, keys, script variable values, and plugin secrets stay out of the conversation, and instance settings show values only for the settings HappyView documents.
 - Records, events, logs, and dead letters are written by people on the network. The server returns them as data and tells the agent not to follow instructions inside them.
-- Sign-in checks that the response came from the authorization server it asked, and that the token names the account signing in.
+- Sign-in checks that the response came from the authorization server it asked, and that the token names the account signing in. The browser opens only https pages, and the sign-in page says you're signed in only once the session is saved.
+- HappyProto and project instances are reached over https, except on `localhost`. `--insecure` allows plain http elsewhere, which sends credentials in the clear.
 
 ## Settings
 

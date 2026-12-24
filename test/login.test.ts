@@ -5,7 +5,7 @@ import { SESSION_PIN_LXM } from "@happyview/oauth-client";
 import { describe, expect, it } from "vitest";
 import { HappyProtoClient } from "../src/auth/client.ts";
 import { P256Key } from "../src/auth/keys.ts";
-import { login } from "../src/auth/login.ts";
+import { browserCommand, login } from "../src/auth/login.ts";
 import { clientOf, settingsFrom } from "../src/settings.ts";
 import { fileStore, type SecretStore, SessionStorage } from "../src/store.ts";
 import { verified } from "./fake.ts";
@@ -30,7 +30,12 @@ function memoryStore(): SecretStore & { held: Map<string, string> } {
 async function network(iss = PDS, sub = DID) {
   const provisioned = await P256Key.generate();
   const realFetch = globalThis.fetch;
-  const seen: { registration?: Record<string, unknown>; par?: URLSearchParams } = {};
+  const seen: {
+    registration?: Record<string, unknown>;
+    par?: URLSearchParams;
+    page?: Promise<string>;
+    stray?: Promise<number>;
+  } = {};
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   const fetchFn = (async (input: URL | RequestInfo, init?: RequestInit) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
@@ -104,7 +109,10 @@ async function network(iss = PDS, sub = DID) {
     back.searchParams.set("code", "code-1");
     back.searchParams.set("state", seen.par!.get("state")!);
     back.searchParams.set("iss", iss);
-    void realFetch(back);
+    const stray = new URL(back);
+    stray.searchParams.set("state", "not-this-sign-in");
+    seen.stray = realFetch(stray).then((r) => r.status);
+    seen.page = seen.stray.then(() => realFetch(back).then((r) => r.text()));
   };
   return { client, store, seen, provisioned, browser };
 }
@@ -139,10 +147,14 @@ describe("login", () => {
     expect(again?.ticketKey.thumbprint()).toBe(signed.ticketKey.thumbprint());
     expect(again?.ticketKeyPinned).toBe(true);
     expect(store.held.size).toBe(1);
+    expect(await seen.stray).toBe(404);
+    expect(await seen.page).toContain("You're signed in");
+    const keys = Object.keys(JSON.parse(store.held.get(API)!));
+    expect(keys.filter((k) => k.startsWith("pending-auth"))).toEqual([]);
   });
 
   it("refuses a response from another authorization server", async () => {
-    const { client, seen, browser } = await network("https://evil.example.test");
+    const { client, seen, store, browser } = await network("https://evil.example.test");
     await expect(
       login(client, {
         handle: HANDLE,
@@ -152,6 +164,9 @@ describe("login", () => {
       }),
     ).rejects.toThrow("came from https://evil.example.test, not https://pds.example.test");
     expect(seen.registration).toBeUndefined();
+    expect(await seen.page).toContain("Sign-in wasn't completed.");
+    const keys = Object.keys(JSON.parse(store.held.get(API) ?? "{}"));
+    expect(keys.filter((k) => k.startsWith("pending-auth"))).toEqual([]);
   });
 
   it("refuses a token issued for another account", async () => {
@@ -179,6 +194,21 @@ describe("login", () => {
     await expect.poll(() => seen.par).toBeDefined();
     expect(seen.par!.get("redirect_uri")).toBe("https://relay.example.test/cb");
     expect(seen.par!.get("state")).toMatch(/^\d+\.[0-9a-f]{32}$/);
+  });
+
+  it("opens only https pages, or pages on this machine, and never through a shell", () => {
+    const url = "https://pds.example.test/oauth/authorize?a=1&b=2";
+    expect(browserCommand(url, "win32")).toEqual([
+      "rundll32",
+      ["url.dll,FileProtocolHandler", url],
+    ]);
+    expect(browserCommand(url, "darwin")).toEqual(["open", [url]]);
+    expect(browserCommand(url, "linux")).toEqual(["xdg-open", [url]]);
+    expect(browserCommand("http://127.0.0.1:5351/x", "linux")[1]).toEqual([
+      "http://127.0.0.1:5351/x",
+    ]);
+    for (const bad of ["http://pds.example.test/", "file:///etc/passwd", "javascript:alert(1)"])
+      expect(() => browserCommand(bad, "win32"), bad).toThrow();
   });
 
   it("needs the MCP's client registration", () => {

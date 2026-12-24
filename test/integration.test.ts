@@ -113,6 +113,7 @@ live("against a local HappyView that trusts a test issuer", { timeout: 60_000 },
         api,
         ticketKey: async () => ticketKey,
         tiers: new Set(["read", "write", "destructive"]),
+        confirmInChat: true,
       });
       const client = new Client({ name: "integration", version: "0" });
       const [a, b] = InMemoryTransport.createLinkedPair();
