@@ -11,7 +11,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { HappyProtoApi } from "./api.ts";
 import type { P256Key } from "./auth/keys.ts";
-import { managedInstance, ROLE_FOR_TIER } from "./tickets.ts";
+import { roleFor, TIER_FOR_ROLE } from "./roles.ts";
+import { managedInstance, type TicketRole } from "./tickets.ts";
 import { findProject, projectRef } from "./tools/common.ts";
 import { HAPPYPROTO_TOOLS } from "./tools/index.ts";
 import { VERSION } from "./version.ts";
@@ -52,12 +53,12 @@ export function createHappyProtoServer(options: ServerOptions): McpServer {
   });
 
   const managed = new Map<string, () => Promise<AdminClient>>();
-  const resolveAt = (tier: Tier) => async (args: Record<string, unknown>) => {
+  const resolveAt = (role: TicketRole) => async (args: Record<string, unknown>) => {
     const { id } = await findProject(options.api, String(args.project ?? ""));
-    const key = `${id} ${tier}`;
+    const key = `${id} ${role}`;
     let admin = managed.get(key);
     if (!admin) {
-      admin = managedInstance(options.api, id, options.ticketKey, ROLE_FOR_TIER[tier], {
+      admin = managedInstance(options.api, id, options.ticketKey, role, {
         ...(options.fetch ? { fetch: options.fetch } : {}),
         ...(options.insecure ? { insecure: true } : {}),
       });
@@ -65,13 +66,13 @@ export function createHappyProtoServer(options: ServerOptions): McpServer {
     }
     return admin();
   };
-  for (const tier of ["read", "write", "destructive"] as const) {
+  for (const role of ["member", "deployer", "admin"] as const) {
     registerTools(
       server,
-      HAPPYVIEW_TOOLS.filter((t) => t.tier === tier),
+      HAPPYVIEW_TOOLS.filter((t) => roleFor(t) === role),
       {
-        tiers: options.tiers,
-        resolve: resolveAt(tier),
+        tiers: options.tiers.has(TIER_FOR_ROLE[role]) ? options.tiers : new Set(),
+        resolve: resolveAt(role),
         scope: {
           input: { project: projectRef },
           describe: "It acts on the HappyView instance of the project named.",

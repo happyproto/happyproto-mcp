@@ -363,6 +363,43 @@ describe("managed instances", () => {
     expect(asked).toEqual(["member", "deployer", "admin"]);
   });
 
+  it("offers tools whose routes need an admin ticket only with destructive tools allowed", async () => {
+    const names = async (tiers: Tier[]) =>
+      (await (await connect({}, tiers)).client.listTools()).tools.map((t) => t.name);
+    const reads = await names(["read"]);
+    const writes = await names(["read", "write"]);
+    const all = await names(["read", "write", "destructive"]);
+    for (const name of ["settings_list", "instance_project_get"]) {
+      expect(reads).not.toContain(name);
+      expect(all).toContain(name);
+    }
+    for (const name of ["dead_letter_retry", "job_control"]) {
+      expect(writes).not.toContain(name);
+      expect(all).toContain(name);
+    }
+    expect(writes).toContain("lexicon_put");
+  });
+
+  it("asks for an admin ticket for a read whose route needs one", async () => {
+    const { client, seen } = await connect(
+      {
+        ...routes([]),
+        "GET instance /admin/settings": { body: { settings: [] } },
+        "GET instance /admin/feature-flags": { body: [] },
+      },
+      ["read", "write", "destructive"],
+    );
+    const r = await client.callTool({
+      name: "settings_list",
+      arguments: { project: "my-appview" },
+    });
+    expect(r.isError, text(r)).toBeFalsy();
+    const asked = seen
+      .filter((s) => s.url.pathname.endsWith(TICKET_METHOD))
+      .map((s) => JSON.parse(s.body!).maxRole);
+    expect(asked).toEqual(["admin"]);
+  });
+
   const answering = (body: Record<string, unknown>) => ({
     [`POST /xrpc/${TICKET_METHOD}`]: {
       body: {

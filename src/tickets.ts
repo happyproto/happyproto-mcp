@@ -4,25 +4,16 @@ import {
   type Credentials,
   normalizeUrl,
   type OutgoingRequest,
-  type Tier,
 } from "@happyview/mcp";
 import type { HappyProtoApi } from "./api.ts";
 import { keyProof, type P256Key, sha256b64url } from "./auth/keys.ts";
+import { ROLE_RANK as RANK } from "./roles.ts";
 
 export const TICKET_METHOD = "at.happyproto.server.getManagementTicket";
 export const TICKET_PROOF_TYP = "hv-ticket-proof+jwt";
 const REFRESH_BEFORE_MS = 15_000;
 
 export type TicketRole = "member" | "deployer" | "admin";
-
-/** The most a ticket may do for a tool of each tier. */
-export const ROLE_FOR_TIER = {
-  read: "member",
-  write: "deployer",
-  destructive: "admin",
-} as const satisfies Record<Tier, TicketRole>;
-
-const RANK: Record<TicketRole, number> = { member: 0, deployer: 1, admin: 2 };
 
 interface Ticket {
   ticket: string;

@@ -140,8 +140,9 @@ live("against a local HappyView that trusts a test issuer", { timeout: 60_000 },
     expect(issued.map((c) => c.role)).toEqual(["member"]);
   });
 
-  it("runs every read tool but settings with a member ticket", async () => {
+  it("runs every read tool, with a member ticket where that's enough", async () => {
     const client = await connect();
+    const from = issued.length;
     const outcomes: Record<string, string> = {};
     for (const name of [
       "lexicons_list",
@@ -156,16 +157,16 @@ live("against a local HappyView that trusts a test issuer", { timeout: 60_000 },
       "events_list",
       "labelers_list",
       "settings_list",
+      "instance_project_get",
     ]) {
       const r = await client.callTool({ name, arguments: { project: "local" } });
       outcomes[name] = failed(r) ? text(r).split("\n")[0]! : "ok";
     }
-    const { settings_list: settings, ...rest } = outcomes;
     expect(
-      Object.values(rest).every((o) => o === "ok"),
+      Object.values(outcomes).every((o) => o === "ok"),
       JSON.stringify(outcomes),
     ).toBe(true);
-    expect(settings).toMatch(/^Forbidden: Missing permission: settings:manage/);
+    expect(issued.slice(from).map((c) => c.role)).toEqual(["member", "admin"]);
   });
 
   it("writes and deletes with ticket proofs over request bodies", async () => {
