@@ -149,17 +149,52 @@ describe("account API", () => {
   });
 });
 
+const now = Math.floor(Date.now() / 1000);
+const routes = (tickets: string[]) => ({
+  [`POST /xrpc/${TICKET_METHOD}`]: () => ({
+    body: {
+      ticket: tickets.shift() ?? ticketFor(now, 60, "spare"),
+      expiresAt: now + 60,
+      audience: `hpy:instance:${PROJECT.id}`,
+      url: INSTANCE,
+    },
+  }),
+});
+
 describe("managed instances", () => {
-  const now = Math.floor(Date.now() / 1000);
-  const routes = (tickets: string[]) => ({
-    [`POST /xrpc/${TICKET_METHOD}`]: () => ({
-      body: {
-        ticket: tickets.shift() ?? ticketFor(now, 60, "spare"),
-        expiresAt: now + 60,
-        audience: `hpy:instance:${PROJECT.id}`,
-        url: INSTANCE,
+  it("never puts a ticket, proof, or DPoP header in an error", async () => {
+    const { client, seen } = await connect(
+      {
+        ...routes([ticketFor(now, 60, "a"), ticketFor(now, 60, "b")]),
+        "GET instance /admin/lexicons": { status: 401, body: { error: "ticket_expired" } },
+        "GET instance /admin/stats": { status: 500, body: { error: "Internal", message: "boom" } },
+        "GET instance /admin/scripts": () => {
+          throw new TypeError("fetch failed");
+        },
+        "GET /xrpc/at.happyproto.actor.getAccount": {
+          status: 401,
+          body: { error: "AuthRequired", message: "Session revoked." },
+        },
       },
-    }),
+      ["read"],
+    );
+    const results = [
+      await client.callTool({ name: "lexicons_list", arguments: { project: "my-appview" } }),
+      await client.callTool({ name: "instance_overview", arguments: { project: "my-appview" } }),
+      await client.callTool({ name: "scripts_list", arguments: { project: "my-appview" } }),
+      await client.callTool({ name: "account_get", arguments: {} }),
+    ];
+    const secrets = seen.flatMap((s) =>
+      ["authorization", "dpop", "hv-ticket-proof"]
+        .map((h) => s.headers[h])
+        .filter((v): v is string => !!v)
+        .flatMap((v) => [v, v.replace(/^(DPoP|HV-Ticket) /, "")]),
+    );
+    expect(secrets.length).toBeGreaterThan(4);
+    for (const r of results) {
+      expect(r.isError).toBe(true);
+      for (const secret of secrets) expect(JSON.stringify(r)).not.toContain(secret);
+    }
   });
 
   it("follows the instance to the URL a new ticket names", async () => {
@@ -302,6 +337,47 @@ describe("managed instances", () => {
 
 describe("project changes", () => {
   const all: Tier[] = ["read", "write", "destructive"];
+
+  it("refuses a token confirmed for one project on another", async () => {
+    const other = {
+      ...PROJECT,
+      id: "5d1e9a77-3c2b-4f10-8e61-7a9b0c4d2e33",
+      slug: "other-view",
+      url: "https://other-view.example.test",
+    };
+    const { client, seen } = await connect(
+      {
+        "GET /xrpc/at.happyproto.server.listInstances": { body: { instances: [PROJECT, other] } },
+        "POST /xrpc/at.happyproto.server.stopInstance": { body: { jobId: "job-1" } },
+        ...routes([ticketFor(now)]),
+        "GET instance /admin/lexicons/com.example.post/record-count": { body: { count: 1 } },
+      },
+      all,
+    );
+    const stop = await client.callTool({
+      name: "project_stop",
+      arguments: { project: "my-appview" },
+    });
+    const wrongStop = await client.callTool({
+      name: "project_stop",
+      arguments: { project: "other-view", confirm: out(stop).confirm },
+    });
+    expect(wrongStop.isError).toBe(true);
+    expect(text(wrongStop)).toContain("ConfirmationInvalid");
+
+    const del = await client.callTool({
+      name: "lexicon_delete",
+      arguments: { project: "my-appview", id: "com.example.post" },
+    });
+    const wrongDel = await client.callTool({
+      name: "lexicon_delete",
+      arguments: { project: "other-view", id: "com.example.post", confirm: out(del).confirm },
+    });
+    expect(wrongDel.isError).toBe(true);
+    expect(text(wrongDel)).toContain("ConfirmationInvalid");
+    expect(seen.some((s) => s.url.pathname.endsWith("stopInstance"))).toBe(false);
+    expect(seen.some((s) => s.method === "DELETE")).toBe(false);
+  });
 
   it("stops only the project the person saw in the preview", async () => {
     const { client, seen } = await connect(
