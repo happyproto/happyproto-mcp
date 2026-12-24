@@ -1,6 +1,7 @@
 import { createHash, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Limiter } from "@happyview/mcp";
+import { HappyViewSession, importJwk } from "@happyview/oauth-client";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -95,11 +96,17 @@ live("against a local HappyView that trusts a test issuer", { timeout: 60_000 },
         }
         return Response.json({ error: "NotFound" }, { status: 404 });
       }) as typeof fetch;
+      const session = new HappyViewSession({
+        did: "did:plc:fixtureuser000000000000",
+        dpopKey: await importJwk(dpopKey.toJwk() as JsonWebKey),
+        accessToken: "access-token",
+        clientKey: "hvc_test",
+        instanceUrl: API,
+        fetch: fakeApi,
+      });
       const api = new HappyProtoApi({
         url: API,
-        clientKey: "hvc_test",
-        session: async () => ({ accessToken: "access-token", dpopKey }),
-        fetch: fakeApi,
+        session: async () => session,
         limiter: new Limiter(4),
       });
       const server = createHappyProtoServer({

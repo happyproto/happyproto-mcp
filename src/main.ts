@@ -3,11 +3,11 @@ import { parseArgs } from "node:util";
 import { fileAudit, type Tier } from "@happyview/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { HappyProtoApi } from "./api.ts";
+import { HappyProtoClient, type SignedIn } from "./auth/client.ts";
 import { login } from "./auth/login.ts";
-import { NetworkResolver } from "./auth/resolve.ts";
 import { createHappyProtoServer } from "./server.ts";
 import { clientOf, type Settings, settingsFrom } from "./settings.ts";
-import { loadSession, type SecretStore, type Session, saveSession, storeFor } from "./store.ts";
+import { SessionStorage, storeFor } from "./store.ts";
 import { VERSION } from "./version.ts";
 
 const HELP = `happyproto-mcp ${VERSION}: an MCP server for your HappyProto account, over stdio.
@@ -36,13 +36,6 @@ function tiersFor(flags: { "allow-writes"?: boolean; "allow-destructive"?: boole
 
 const say = (line: string) => process.stderr.write(`${line}\n`);
 
-async function signedIn(store: SecretStore, settings: Settings): Promise<Session> {
-  const session = await loadSession(store, settings.apiUrl);
-  if (!session)
-    throw new Error(`Not signed in to ${settings.apiUrl}. Run \`happyproto-mcp login <handle>\`.`);
-  return session;
-}
-
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -59,49 +52,63 @@ async function main() {
   if (values.version) return void process.stdout.write(`${VERSION}\n`);
 
   const settings = settingsFrom(process.env, homedir());
-  const store = await storeFor(settings);
+  const storage = new SessionStorage(await storeFor(settings), settings.apiUrl);
   const [command, ...rest] = positionals;
 
+  if (command === "logout") {
+    await clientFor(settings, storage)
+      .signedIn()
+      .then((s) => s?.session.signOut())
+      .catch(() => {});
+    await storage.clear();
+    return say(`Signed out of ${settings.apiUrl} on this machine.`);
+  }
+
+  const client = clientFor(settings, storage);
   if (command === "login") {
-    const identifier = rest[0];
-    if (!identifier) throw new Error("Usage: happyproto-mcp login <handle>");
-    const session = await login(settings, new NetworkResolver(), {
-      identifier,
+    const handle = rest[0];
+    if (!handle) throw new Error("Usage: happyproto-mcp login <handle>");
+    const signed = await login(client, {
+      handle,
+      redirect: settings.oauthRedirect,
       openBrowser: !values["no-browser"],
       showUrl: (url) => say(`Sign in at: ${url}`),
     });
-    await saveSession(store, session);
-    say(`Signed in as ${session.handle ?? session.did}. The session is kept in ${store.where}.`);
-    if (!session.ticketKeyPinned)
+    say(`Signed in as ${signed.session.did}. The session is kept in ${storage.where}.`);
+    if (!signed.ticketKeyPinned)
       say(
         "HappyProto didn't pin this session's ticket key, so the project tools can't reach your projects' instances.",
       );
     return;
   }
-  if (command === "logout") {
-    await store.delete(settings.apiUrl);
-    return say(`Signed out of ${settings.apiUrl} on this machine.`);
-  }
   if (command === "status") {
-    const session = await loadSession(store, settings.apiUrl);
+    const signed = await client.signedIn().catch(() => null);
     return say(
-      session
-        ? `Signed in to ${settings.apiUrl} as ${session.handle ?? session.did}${session.ticketKeyPinned ? "" : " (no ticket key pinned)"}.`
+      signed
+        ? `Signed in to ${settings.apiUrl} as ${signed.session.did}${signed.ticketKeyPinned ? "" : " (no ticket key pinned)"}.`
         : `Not signed in to ${settings.apiUrl}.`,
     );
   }
   if (command !== undefined) throw new Error(`Unknown command ${command}. See --help.`);
 
-  const { clientKey } = clientOf(settings);
-  let session: Promise<Session> | undefined;
+  let signed: Promise<SignedIn> | undefined;
   const current = () => {
-    session ??= signedIn(store, settings);
-    session.catch(() => {
-      session = undefined;
+    signed ??= client.signedIn().then((s) => {
+      if (!s)
+        throw new Error(
+          `Not signed in to ${settings.apiUrl}. Run \`happyproto-mcp login <handle>\`.`,
+        );
+      return s;
     });
-    return session;
+    signed.catch(() => {
+      signed = undefined;
+    });
+    return signed;
   };
-  const api = new HappyProtoApi({ url: settings.apiUrl, clientKey, session: current });
+  const api = new HappyProtoApi({
+    url: settings.apiUrl,
+    session: async () => (await current()).session,
+  });
   const server = createHappyProtoServer({
     api,
     ticketKey: async () => {
@@ -114,6 +121,18 @@ async function main() {
     ...(values["audit-log"] ? { audit: fileAudit(values["audit-log"]) } : {}),
   });
   await server.connect(new StdioServerTransport());
+}
+
+function clientFor(settings: Settings, storage: SessionStorage): HappyProtoClient {
+  const { clientKey, clientId } = clientOf(settings);
+  return new HappyProtoClient({
+    instanceUrl: settings.apiUrl,
+    clientKey,
+    clientId,
+    redirectUri: "http://127.0.0.1/oauth/callback",
+    scopes: settings.oauthScope,
+    storage,
+  });
 }
 
 main().catch((cause: unknown) => {

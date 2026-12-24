@@ -1,7 +1,6 @@
 import { AdminClient, type Credentials, type OutgoingRequest } from "@happyview/mcp";
 import type { HappyProtoApi } from "./api.ts";
-import { KEY_PROOF_TYP } from "./auth/happyview.ts";
-import { type P256Key, sha256b64url } from "./auth/keys.ts";
+import { keyProof, type P256Key, sha256b64url } from "./auth/keys.ts";
 
 export const TICKET_METHOD = "at.happyproto.server.getManagementTicket";
 export const TICKET_PROOF_TYP = "hv-ticket-proof+jwt";
@@ -59,17 +58,17 @@ export class TicketCredentials implements Credentials {
   }
 
   async #fetch(): Promise<Held> {
-    const { dpopKey } = await this.#api.session();
-    const keyProof = await this.#ticketKey.sign(KEY_PROOF_TYP, {
-      aud: this.#api.url,
-      lxm: TICKET_METHOD,
-      dpop_jkt: dpopKey.thumbprint(),
-      iat: Math.floor((this.#now() + this.#skewMs) / 1000),
-      jti: crypto.randomUUID(),
-    });
+    const session = await this.#api.session();
+    const proof = await keyProof(
+      this.#ticketKey,
+      this.#api.url,
+      TICKET_METHOD,
+      await session.dpopKeyThumbprint(),
+      this.#now() + this.#skewMs,
+    );
     const ticket = await this.#api.procedure<Ticket>(TICKET_METHOD, {
       instance: this.#instance,
-      keyProof,
+      keyProof: proof,
     });
     const receivedAt = this.#now();
     const times = ticketTimes(ticket.ticket);

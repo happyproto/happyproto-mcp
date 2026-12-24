@@ -1,23 +1,10 @@
-// From hpy (src/atproto/dpop.ts): P-256 keys, DPoP proofs, and compact JWS.
-import { createHash, randomBytes, webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { inspect } from "node:util";
 
-export function b64url(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString("base64url");
-}
+export const b64url = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64url");
 
-export function randomToken(bytes: number): string {
-  return b64url(randomBytes(bytes));
-}
-
-export function htu(url: string): string {
-  const end = url.search(/[?#]/);
-  return end === -1 ? url : url.slice(0, end);
-}
-
-export function sha256b64url(data: string | Uint8Array): string {
-  return b64url(createHash("sha256").update(data).digest());
-}
+export const sha256b64url = (data: string | Uint8Array): string =>
+  b64url(createHash("sha256").update(data).digest());
 
 export interface PrivateJwk {
   kty: "EC";
@@ -29,7 +16,7 @@ export interface PrivateJwk {
 
 export class KeyError extends Error {}
 
-/** A P-256 signing key: a DPoP key, or the ticket key HappyProto pins to a session. */
+/** The ticket key HappyProto pins to a session: management tickets only ever bind to it. */
 export class P256Key {
   readonly #jwk: PrivateJwk;
   readonly #key: webcrypto.CryptoKey;
@@ -52,14 +39,8 @@ export class P256Key {
     if (!jwk || typeof jwk !== "object") throw bad();
     const j = jwk as Record<string, unknown>;
     if (j.kty !== "EC" || j.crv !== "P-256") throw bad();
-    for (const k of ["x", "y", "d"]) if (typeof j[k] !== "string") throw bad();
-    const clean: PrivateJwk = {
-      kty: "EC",
-      crv: "P-256",
-      x: j.x as string,
-      y: j.y as string,
-      d: j.d as string,
-    };
+    if (typeof j.x !== "string" || typeof j.y !== "string" || typeof j.d !== "string") throw bad();
+    const clean: PrivateJwk = { kty: "EC", crv: "P-256", x: j.x, y: j.y, d: j.d };
     try {
       const key = await webcrypto.subtle.importKey(
         "jwk",
@@ -82,21 +63,9 @@ export class P256Key {
     return { kty: "EC", crv: "P-256", x: this.#jwk.x, y: this.#jwk.y };
   }
 
+  /** RFC 7638. */
   thumbprint(): string {
     return sha256b64url(`{"crv":"P-256","kty":"EC","x":"${this.#jwk.x}","y":"${this.#jwk.y}"}`);
-  }
-
-  /** A DPoP proof for one request; `accessToken` adds `ath`, `nonce` the server's last `DPoP-Nonce`. */
-  async proof(method: string, url: string, accessToken?: string | null, nonce?: string | null) {
-    const claims: Record<string, unknown> = {
-      jti: randomToken(16),
-      htm: method.toUpperCase(),
-      htu: htu(url),
-      iat: Math.floor(Date.now() / 1000),
-    };
-    if (accessToken !== undefined && accessToken !== null) claims.ath = sha256b64url(accessToken);
-    if (nonce !== undefined && nonce !== null) claims.nonce = nonce;
-    return this.sign("dpop+jwt", claims);
   }
 
   /** A compact ES256 JWS whose header names `typ` and carries the public JWK. */
@@ -124,12 +93,20 @@ export class P256Key {
   }
 }
 
-export interface Pkce {
-  verifier: string;
-  challenge: string;
-}
+export const KEY_PROOF_TYP = "hv-key-proof+jwt";
 
-export function newPkce(): Pkce {
-  const verifier = randomToken(32);
-  return { verifier, challenge: sha256b64url(verifier) };
-}
+/** A key proof by `key` for `lxm`, bound to the DPoP key with thumbprint `dpopJkt`. */
+export const keyProof = (
+  key: P256Key,
+  aud: string,
+  lxm: string,
+  dpopJkt: string,
+  now = Date.now(),
+) =>
+  key.sign(KEY_PROOF_TYP, {
+    aud: aud.replace(/\/+$/, ""),
+    lxm,
+    dpop_jkt: dpopJkt,
+    iat: Math.floor(now / 1000),
+    jti: crypto.randomUUID(),
+  });

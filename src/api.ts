@@ -1,20 +1,15 @@
 import { AdminError, errorFrom, Limiter } from "@happyview/mcp";
-import type { P256Key } from "./auth/keys.ts";
-import { USER_AGENT } from "./version.ts";
+import type { HappyViewSession } from "@happyview/oauth-client";
 
 export type Params = Record<string, string | number | boolean | undefined>;
 
-export interface ApiSession {
-  accessToken: string;
-  dpopKey: P256Key;
-}
+/** The part of a HappyView session the API needs: DPoP-signed requests, and the key's thumbprint. */
+export type ApiSession = Pick<HappyViewSession, "fetchHandler" | "dpopKeyThumbprint">;
 
 export interface HappyProtoApiOptions {
   url: string;
-  clientKey: string;
   /** Loaded on first use, so the server starts, and says what's wrong, before anyone signs in. */
   session: () => Promise<ApiSession>;
-  fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   limiter?: Limiter;
 }
@@ -25,56 +20,44 @@ const MAX_RETRY_AFTER_SECS = 10;
 /** HappyProto's account API, `at.happyproto.*`, as the signed-in person. */
 export class HappyProtoApi {
   readonly url: string;
-  readonly #o: HappyProtoApiOptions;
-  readonly #fetch: typeof fetch;
+  readonly #session: () => Promise<ApiSession>;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #limiter: Limiter;
-  #nonce: string | null = null;
 
   constructor(o: HappyProtoApiOptions) {
     this.url = o.url.replace(/\/+$/, "");
-    this.#o = o;
-    this.#fetch = o.fetch ?? fetch;
+    this.#session = o.session;
     this.#sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     // Not the admin clients' limiter: a ticket is fetched from inside one of their slots.
     this.#limiter = o.limiter ?? new Limiter(4);
   }
 
   session(): Promise<ApiSession> {
-    return this.#o.session();
+    return this.#session();
   }
 
   query<T = Record<string, unknown>>(nsid: string, params: Params = {}): Promise<T> {
-    const url = new URL(`${this.url}/xrpc/${nsid}`);
-    for (const [k, v] of Object.entries(params)) {
-      if (v !== undefined) url.searchParams.set(k, String(v));
-    }
-    return this.#limiter.run(() => this.#send<T>("GET", url, undefined));
+    const search = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) search.set(k, String(v));
+    const query = search.size ? `?${search}` : "";
+    return this.#limiter.run(() => this.#send<T>("GET", `/xrpc/${nsid}${query}`, undefined));
   }
 
   procedure<T = Record<string, unknown>>(nsid: string, input: Record<string, unknown>): Promise<T> {
-    const url = new URL(`${this.url}/xrpc/${nsid}`);
-    return this.#limiter.run(() => this.#send<T>("POST", url, JSON.stringify(input)));
+    return this.#limiter.run(() => this.#send<T>("POST", `/xrpc/${nsid}`, JSON.stringify(input)));
   }
 
-  async #send<T>(method: "GET" | "POST", url: URL, body: string | undefined): Promise<T> {
-    const session = await this.#o.session();
-    let retried = false;
-    let renonced = false;
-    for (;;) {
-      const headers: Record<string, string> = {
-        authorization: `DPoP ${session.accessToken}`,
-        dpop: await session.dpopKey.proof(method, url.toString(), session.accessToken, this.#nonce),
-        "x-client-key": this.#o.clientKey,
-        "user-agent": USER_AGENT,
-        accept: "application/json",
-      };
-      if (body !== undefined) headers["content-type"] = "application/json";
+  async #send<T>(method: "GET" | "POST", path: string, body: string | undefined): Promise<T> {
+    const session = await this.#session();
+    for (let attempt = 0; ; attempt++) {
       let response: Response;
       try {
-        response = await this.#fetch(url, {
+        response = await session.fetchHandler(`${this.url}${path}`, {
           method,
-          headers,
+          headers: {
+            accept: "application/json",
+            ...(body !== undefined ? { "content-type": "application/json" } : {}),
+          },
           body,
           redirect: "error",
           signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -87,18 +70,10 @@ export class HappyProtoApi {
           true,
         );
       }
-      const nonce = response.headers.get("dpop-nonce");
-      if (nonce !== null) this.#nonce = nonce;
       const text = await response.text();
-
-      if (response.status === 401 && !renonced && nonce !== null && /use_dpop_nonce/.test(text)) {
-        renonced = true;
-        continue;
-      }
-      if (response.status === 429 && !retried) {
+      if (response.status === 429 && attempt === 0) {
         const wait = Number(response.headers.get("retry-after") ?? "");
         if (Number.isFinite(wait) && wait >= 0 && wait <= MAX_RETRY_AFTER_SECS) {
-          retried = true;
           await this.#sleep(Math.ceil(wait) * 1000);
           continue;
         }

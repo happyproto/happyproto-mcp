@@ -1,135 +1,105 @@
-// From hpy (src/atproto/login.ts): provision a DPoP key from HappyView, sign in
-// to the user's PDS with it, and hand the session to HappyView, pinning a
-// fresh ticket key to it so HappyProto issues management tickets bound to it.
 import { spawn } from "node:child_process";
-import type { Settings } from "../settings.ts";
-import { clientOf } from "../settings.ts";
-import type { Session } from "../store.ts";
-import { AuthError } from "./errors.ts";
-import { HappyViewAuth, SESSION_PIN_LXM } from "./happyview.ts";
-import { newPkce, P256Key, randomToken } from "./keys.ts";
-import * as oauth from "./oauth.ts";
-import type { Resolver } from "./resolve.ts";
+import { randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Redirect } from "../settings.ts";
+import type { HappyProtoClient, SignedIn } from "./client.ts";
 
-const CALLBACK_TIMEOUT_MS = 300_000;
+const CALLBACK_PATH = "/oauth/callback";
+const TIMEOUT_MS = 300_000;
 
 export interface LoginOptions {
-  identifier: string;
+  handle: string;
+  /** loopback: straight back to this machine. relay: a hosted page that forwards to the port in `state`. */
+  redirect: Redirect;
   openBrowser: boolean;
   showUrl: (url: string) => void;
 }
 
-export function rfc3339Secs(d: Date): string {
-  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+const PAGE = (heading: string) =>
+  `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>HappyProto MCP</title><style>:root{color-scheme:light dark}body{display:grid;place-items:center;min-height:100vh;margin:0;font:16px/1.5 system-ui,sans-serif}main{max-width:26rem;padding:2rem;text-align:center}</style><body><main><h1>${heading}</h1><p>You can close this tab and return to your terminal.</p></main></body></html>`;
+
+/** Waits on a loopback port for the browser to come back from signing in. */
+async function loopback(): Promise<{
+  port: number;
+  params: Promise<URLSearchParams>;
+  close: () => void;
+}> {
+  let settle!: (p: URLSearchParams) => void;
+  const params = new Promise<URLSearchParams>((res) => {
+    settle = res;
+  });
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname !== CALLBACK_PATH) {
+      res.writeHead(404, { "Content-Length": "0", Connection: "close" }).end();
+      return;
+    }
+    const failed = url.searchParams.has("error");
+    const html = PAGE(
+      failed ? "Sign-in wasn't completed." : "You're signed in to the HappyProto MCP server.",
+    );
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy":
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+      "Content-Length": String(Buffer.byteLength(html)),
+      Connection: "close",
+    });
+    res.end(html, () => {
+      server.close();
+      settle(url.searchParams);
+    });
+  });
+  await new Promise<void>((res, rej) => {
+    server.once("error", rej);
+    server.listen(0, "127.0.0.1", () => res());
+  });
+  const { port } = server.address() as AddressInfo;
+  return { port, params, close: () => server.close() };
 }
 
-export async function login(
-  settings: Settings,
-  resolver: Resolver,
-  opts: LoginOptions,
-  hv: HappyViewAuth = new HappyViewAuth(settings.apiUrl, clientOf(settings).clientKey),
-): Promise<Session> {
-  const { clientId } = clientOf(settings);
-  const resolved = await resolver.resolve(opts.identifier);
-
-  const hvPkce = newPkce();
-  const provision = await hv.provision(hvPkce.challenge);
-  const key = provision.dpopKey;
-
-  const auth = resolved.auth;
-  const listener = await oauth.listen();
+export async function login(client: HappyProtoClient, opts: LoginOptions): Promise<SignedIn> {
+  const back = await loopback();
+  let timer: NodeJS.Timeout | undefined;
   try {
-    const pdsPkce = newPkce();
+    const nonce = randomBytes(16).toString("hex");
     const [redirectUri, state] =
-      settings.oauthRedirect.kind === "loopback"
-        ? [`http://127.0.0.1:${listener.port}/oauth/callback`, randomToken(16)]
-        : [settings.oauthRedirect.url, `${listener.port}.${randomToken(16)}`];
-    const assertion = async () =>
-      settings.oauthClientAuth === "assertion"
-        ? hv.clientAssertion(auth.issuer, provision.provisionId, hvPkce.verifier)
-        : null;
-
-    const { requestUri, nonce } = await oauth.par(
-      auth,
-      {
-        clientId,
-        redirectUri,
-        scope: settings.oauthScope,
-        state,
-        codeChallenge: pdsPkce.challenge,
-        loginHint: opts.identifier.trim().replace(/^@+/, ""),
-        clientAssertion: await assertion(),
-      },
-      key,
-    );
-
-    const url = oauth.authorizeUrl(auth, clientId, requestUri);
-    opts.showUrl(url);
-    if (opts.openBrowser) openBrowser(url);
-    let timer: NodeJS.Timeout | undefined;
+      opts.redirect.kind === "loopback"
+        ? [`http://127.0.0.1:${back.port}${CALLBACK_PATH}`, nonce]
+        : [opts.redirect.url, `${back.port}.${nonce}`];
+    const url = await client.authorize(opts.handle.trim().replace(/^@+/, ""), {
+      redirect_uri: redirectUri,
+      state,
+    });
+    opts.showUrl(url.href);
+    if (opts.openBrowser) openBrowser(url.href);
     const timeout = new Promise<never>((_, rej) => {
       timer = setTimeout(
-        () => rej(new AuthError("timed out after 5 minutes waiting for you to sign in")),
-        CALLBACK_TIMEOUT_MS,
+        () => rej(new Error("Timed out after 5 minutes waiting for you to sign in.")),
+        TIMEOUT_MS,
       );
     });
-    const callback = await Promise.race([listener.callback, timeout]).finally(() =>
-      clearTimeout(timer),
-    );
-    if (callback.state !== state)
-      throw new AuthError("the sign-in response's state did not match this request; try again");
-    if (callback.iss === null)
-      throw new AuthError(
-        "the sign-in response did not say which server sent it (no `iss`); try again",
+    const params = await Promise.race([back.params, timeout]);
+    if (params.has("error"))
+      throw new Error(
+        `Sign-in wasn't completed: ${params.get("error_description") ?? params.get("error")}`,
       );
-    if (callback.iss.replace(/\/+$/, "") !== auth.issuer.replace(/\/+$/, ""))
-      throw new AuthError(`the sign-in response came from ${callback.iss}, not ${auth.issuer}`);
-
-    const tokens = await oauth.exchange(
-      auth,
-      {
-        clientId,
-        redirectUri,
-        code: callback.code,
-        codeVerifier: pdsPkce.verifier,
-        clientAssertion: await assertion(),
-      },
-      key,
-      nonce,
-    );
-    if (tokens.sub !== resolved.did)
-      throw new AuthError(
-        `the PDS issued a token for ${tokens.sub} instead of ${resolved.did}; nothing was saved`,
+    if (params.get("state") !== state)
+      throw new Error("The sign-in response didn't match this sign-in. Try again.");
+    const issuer = await client.pendingIssuer(state);
+    const iss = params.get("iss");
+    if (!issuer || !iss || iss.replace(/\/+$/, "") !== issuer.replace(/\/+$/, ""))
+      throw new Error(
+        `The sign-in response came from ${iss ?? "an unnamed server"}, not ${issuer ?? "the server asked"}.`,
       );
-    if (!tokens.scope.split(" ").includes("atproto"))
-      throw new AuthError(`the PDS granted \`${tokens.scope}\`, which lacks \`atproto\``);
-
-    const ticketKey = await P256Key.generate();
-    const pin = await hv.registerSession({
-      provisionId: provision.provisionId,
-      pkceVerifier: hvPkce.verifier,
-      did: resolved.did,
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      expiresAt: rfc3339Secs(new Date(Date.now() + (tokens.expiresIn ?? 3600) * 1000)),
-      scopes: tokens.scope,
-      pdsUrl: resolved.pds,
-      issuer: auth.issuer,
-      ticketKeyProof: await hv.keyProof(ticketKey, SESSION_PIN_LXM, key),
-    });
-
-    return {
-      apiUrl: hv.base,
-      did: resolved.did,
-      handle: resolved.handle,
-      scopes: tokens.scope,
-      accessToken: tokens.accessToken,
-      dpopKey: key,
-      ticketKey,
-      ticketKeyPinned: pin === "pinned",
-    };
+    const { session } = await client.callback(params, { redirect_uri: redirectUri });
+    return await client.keep(session);
   } finally {
-    listener.close();
+    clearTimeout(timer);
+    back.close();
   }
 }
 

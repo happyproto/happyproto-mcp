@@ -10,8 +10,6 @@ export interface Settings {
   oauthClientId: string | undefined;
   oauthScope: string;
   oauthRedirect: Redirect;
-  /** assertion: a confidential client whose assertions HappyView signs. none: a public one. */
-  oauthClientAuth: "assertion" | "none";
   store: StoreKind;
   configDir: string;
 }
@@ -26,9 +24,6 @@ export function settingsFrom(env: Env, home: string): Settings {
     return v ? v : undefined;
   };
   const redirect = get("HAPPYPROTO_OAUTH_REDIRECT");
-  const auth = get("HAPPYPROTO_OAUTH_CLIENT_AUTH") ?? "assertion";
-  if (auth !== "assertion" && auth !== "none")
-    throw new SettingsError("HAPPYPROTO_OAUTH_CLIENT_AUTH must be assertion or none");
   const store = get("HAPPYPROTO_CREDENTIAL_STORE") ?? "auto";
   if (store !== "auto" && store !== "keychain" && store !== "file")
     throw new SettingsError("HAPPYPROTO_CREDENTIAL_STORE must be auto, keychain, or file");
@@ -41,7 +36,6 @@ export function settingsFrom(env: Env, home: string): Settings {
       redirect === undefined || redirect === "loopback"
         ? { kind: "loopback" }
         : { kind: "relay", url: redirect },
-    oauthClientAuth: auth,
     store,
     configDir:
       get("HAPPYPROTO_CONFIG_DIR") ??

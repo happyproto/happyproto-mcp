@@ -32,7 +32,6 @@ The server never pays for anything. When a new project needs a card, `project_cr
 | `HAPPYPROTO_CLIENT_KEY` | This server's API client on HappyProto's HappyView. |
 | `HAPPYPROTO_OAUTH_CLIENT_ID` | Its OAuth client id. |
 | `HAPPYPROTO_OAUTH_REDIRECT` | `loopback` (the default), or a relay page's URL. |
-| `HAPPYPROTO_OAUTH_CLIENT_AUTH` | `assertion` (the default), or `none` for a public client. |
 | `HAPPYPROTO_CREDENTIAL_STORE` | `auto` (the default), `keychain`, or `file`. |
 
 ## Develop

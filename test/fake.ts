@@ -1,5 +1,6 @@
 import { createHash, webcrypto } from "node:crypto";
 import { Limiter } from "@happyview/mcp";
+import { HappyViewSession, importJwk } from "@happyview/oauth-client";
 import { HappyProtoApi } from "../src/api.ts";
 import { P256Key } from "../src/auth/keys.ts";
 
@@ -63,12 +64,7 @@ export async function fakeHappyProto(routes: Record<string, Route>) {
   const ticketKey = await P256Key.generate();
   const fetchFn = (async (input: URL | RequestInfo, init?: RequestInit) => {
     const url = new URL(String(input));
-    const headers = Object.fromEntries(
-      Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [
-        k.toLowerCase(),
-        v,
-      ]),
-    );
+    const headers = Object.fromEntries(new Headers(init?.headers as HeadersInit | undefined));
     const raw = init?.body;
     const body =
       raw === undefined || raw === null
@@ -90,11 +86,17 @@ export async function fakeHappyProto(routes: Record<string, Route>) {
       headers: a.headers ?? {},
     });
   }) as typeof fetch;
+  const session = new HappyViewSession({
+    did: "did:plc:fixtureuser000000000000",
+    dpopKey: await importJwk(dpopKey.toJwk() as JsonWebKey),
+    accessToken: "access-token",
+    clientKey: "hvc_test",
+    instanceUrl: API,
+    fetch: fetchFn,
+  });
   const api = new HappyProtoApi({
     url: API,
-    clientKey: "hvc_test",
-    session: async () => ({ accessToken: "access-token", dpopKey }),
-    fetch: fetchFn,
+    session: async () => session,
     sleep: async () => {},
     limiter: new Limiter(4),
   });

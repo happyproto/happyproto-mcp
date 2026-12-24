@@ -1,166 +1,208 @@
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { SESSION_PIN_LXM } from "../src/auth/happyview.ts";
+import { SESSION_PIN_LXM } from "@happyview/oauth-client";
+import { describe, expect, it } from "vitest";
+import { HappyProtoClient } from "../src/auth/client.ts";
 import { P256Key } from "../src/auth/keys.ts";
 import { login } from "../src/auth/login.ts";
-import type { Resolved } from "../src/auth/resolve.ts";
-import { settingsFrom } from "../src/settings.ts";
-import { fileStore, loadSession, saveSession } from "../src/store.ts";
+import { clientOf, settingsFrom } from "../src/settings.ts";
+import { fileStore, type SecretStore, SessionStorage } from "../src/store.ts";
 import { verified } from "./fake.ts";
 
 const API = "https://api.example.test";
 const PDS = "https://pds.example.test";
-const DID = "did:plc:fixtureuser000000000000";
+const HANDLE = "fixture-hpmcp.example.com";
+const DID = "did:plc:fixtureuseraaaaaaaaaaaaa";
 
-const resolved: Resolved = {
-  did: DID,
-  handle: "fixture.example.test",
-  pds: PDS,
-  auth: {
-    issuer: PDS,
-    parEndpoint: `${PDS}/oauth/par`,
-    authorizationEndpoint: `${PDS}/oauth/authorize`,
-    tokenEndpoint: `${PDS}/oauth/token`,
-  },
-};
+function memoryStore(): SecretStore & { held: Map<string, string> } {
+  const held = new Map<string, string>();
+  return {
+    held,
+    where: "memory",
+    get: async (k) => held.get(k) ?? null,
+    set: async (k, v) => void held.set(k, v),
+    delete: async (k) => void held.delete(k),
+  };
+}
 
-const settings = settingsFrom(
-  {
-    HAPPYPROTO_API_URL: API,
-    HAPPYPROTO_CLIENT_KEY: "hvc_test",
-    HAPPYPROTO_OAUTH_CLIENT_ID: "https://client.example.test/metadata.json",
-  },
-  "/nowhere",
-);
+/** A PDS, its authorization server, and HappyProto's HappyView, for one sign-in. */
+async function network(iss = PDS, sub = DID) {
+  const provisioned = await P256Key.generate();
+  const realFetch = globalThis.fetch;
+  const seen: { registration?: Record<string, unknown>; par?: URLSearchParams } = {};
+  const json = (body: unknown, status = 200) => Response.json(body, { status });
+  const fetchFn = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = new URL(String(input instanceof Request ? input.url : input));
+    if (url.hostname === "127.0.0.1") return realFetch(input, init);
+    const body = init?.body === undefined ? "" : String(init.body);
+    switch (`${url.origin}${decodeURIComponent(url.pathname)}`) {
+      case "https://dns.google/resolve":
+        return json({
+          Status: 0,
+          Answer: [{ name: `_atproto.${HANDLE}.`, type: 16, TTL: 300, data: `"did=${DID}"` }],
+        });
+      case `https://${HANDLE}/.well-known/atproto-did`:
+        return new Response(DID);
+      case `https://plc.directory/${DID}`:
+        return json({
+          "@context": ["https://www.w3.org/ns/did/v1"],
+          id: DID,
+          alsoKnownAs: [`at://${HANDLE}`],
+          verificationMethod: [],
+          service: [
+            { id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: PDS },
+          ],
+        });
+      case `${PDS}/.well-known/oauth-protected-resource`:
+        return json({ resource: PDS, authorization_servers: [PDS] });
+      case `${PDS}/.well-known/oauth-authorization-server`:
+        return json({
+          issuer: PDS,
+          authorization_endpoint: `${PDS}/oauth/authorize`,
+          token_endpoint: `${PDS}/oauth/token`,
+          pushed_authorization_request_endpoint: `${PDS}/oauth/par`,
+        });
+      case `${API}/oauth/dpop-keys`:
+        return json({ provision_id: "prov-1", dpop_key: provisioned.toJwk(), confidential: true });
+      case `${API}/oauth/client-assertion`:
+        return json({
+          client_assertion: "assertion",
+          client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+          kid: "k1",
+        });
+      case `${PDS}/oauth/par`:
+        seen.par = new URLSearchParams(body);
+        return json({ request_uri: "urn:request:1" }, 201);
+      case `${PDS}/oauth/token`:
+        return json({
+          access_token: "at-1",
+          refresh_token: "rt-1",
+          scope: "atproto",
+          sub,
+          token_type: "DPoP",
+        });
+      case `${API}/oauth/sessions`:
+        seen.registration = JSON.parse(body);
+        return json({ session_id: "s1", did: DID, scopes: ["atproto"], ticket_pin: "pinned" });
+    }
+    return json({ error: "NotFound", message: `${url}` }, 404);
+  }) as typeof fetch;
 
-afterEach(() => vi.unstubAllGlobals());
+  const store = memoryStore();
+  const client = new HappyProtoClient({
+    instanceUrl: API,
+    clientKey: "hvc_test",
+    clientId: "https://client.example.test/metadata.json",
+    redirectUri: "http://127.0.0.1/oauth/callback",
+    storage: new SessionStorage(store, API),
+    fetch: fetchFn,
+  });
+  const browser = (shown: string) => {
+    expect(shown).toContain(`${PDS}/oauth/authorize?`);
+    const back = new URL(seen.par!.get("redirect_uri")!);
+    back.searchParams.set("code", "code-1");
+    back.searchParams.set("state", seen.par!.get("state")!);
+    back.searchParams.set("iss", iss);
+    void realFetch(back);
+  };
+  return { client, store, seen, provisioned, browser };
+}
 
 describe("login", () => {
-  it("signs in, registers the session with HappyView, and pins a ticket key", async () => {
-    const provisioned = await P256Key.generate();
-    const realFetch = globalThis.fetch;
-    const forms: Record<string, URLSearchParams> = {};
-    let registration: Record<string, unknown> = {};
-    let parTries = 0;
-    vi.stubGlobal("fetch", async (input: URL | string, init?: RequestInit) => {
-      const url = new URL(String(input));
-      if (url.hostname === "127.0.0.1") return realFetch(input, init);
-      const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
-        new Response(JSON.stringify(body), { status, headers });
-      const body = String(init?.body ?? "");
-      switch (`${url.origin}${url.pathname}`) {
-        case `${API}/oauth/dpop-keys`:
-          return json({ provision_id: "prov-1", dpop_key: provisioned.toJwk() });
-        case `${API}/oauth/client-assertion`:
-          return json({ client_assertion: "assertion" });
-        case `${API}/oauth/sessions`:
-          registration = JSON.parse(body);
-          return json({ session_id: "s1", did: DID, scopes: ["atproto"], ticket_pin: "pinned" });
-        case `${PDS}/oauth/par`:
-          forms.par = new URLSearchParams(body);
-          if (parTries++ === 0)
-            return json({ error: "use_dpop_nonce" }, 400, { "dpop-nonce": "pds-nonce" });
-          return json({ request_uri: "urn:request:1" }, 201);
-        case `${PDS}/oauth/token`:
-          forms.token = new URLSearchParams(body);
-          return json({
-            access_token: "at-1",
-            refresh_token: "rt-1",
-            scope: "atproto",
-            sub: DID,
-            expires_in: 3600,
-          });
-      }
-      return json({ error: "NotFound" }, 404);
+  it("signs in through HappyView and pins a fresh ticket key to the session", async () => {
+    const { client, store, seen, provisioned, browser } = await network();
+    const signed = await login(client, {
+      handle: `@${HANDLE}`,
+      redirect: { kind: "loopback" },
+      openBrowser: false,
+      showUrl: browser,
     });
+    expect(signed.session.did).toBe(DID);
+    expect(signed.ticketKeyPinned).toBe(true);
+    expect(seen.par!.get("client_assertion")).toBe("assertion");
+    expect(seen.par!.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/);
 
-    const session = await login(
-      settings,
-      { resolve: async () => resolved },
-      {
-        identifier: "@fixture.example.test",
-        openBrowser: false,
-        showUrl: (shown) => {
-          expect(shown).toBe(
-            `${PDS}/oauth/authorize?client_id=https%3A%2F%2Fclient.example.test%2Fmetadata.json&request_uri=urn%3Arequest%3A1`,
-          );
-          const back = new URL(forms.par!.get("redirect_uri")!);
-          back.searchParams.set("code", "code-1");
-          back.searchParams.set("state", forms.par!.get("state")!);
-          back.searchParams.set("iss", PDS);
-          void realFetch(back);
-        },
-      },
-    );
-
-    expect(forms.par!.get("login_hint")).toBe("fixture.example.test");
-    expect(forms.par!.get("client_assertion")).toBe("assertion");
-    expect(forms.token!.get("code")).toBe("code-1");
-    expect(session).toMatchObject({
-      apiUrl: API,
-      did: DID,
-      accessToken: "at-1",
-      ticketKeyPinned: true,
-    });
-    expect(session.dpopKey.thumbprint()).toBe(provisioned.thumbprint());
-
-    expect(registration).toMatchObject({
-      provision_id: "prov-1",
-      did: DID,
-      access_token: "at-1",
-      refresh_token: "rt-1",
-    });
-    const pin = await verified(String(registration.ticket_key_proof));
+    const pin = await verified(String(seen.registration!.ticket_key_proof));
     expect(pin.header).toMatchObject({
       typ: "hv-key-proof+jwt",
-      jwk: session.ticketKey.publicJwk(),
+      jwk: signed.ticketKey.publicJwk(),
     });
     expect(pin.claims).toMatchObject({
       aud: API,
       lxm: SESSION_PIN_LXM,
       dpop_jkt: provisioned.thumbprint(),
     });
+
+    const again = await client.signedIn();
+    expect(again?.session.did).toBe(DID);
+    expect(again?.ticketKey.thumbprint()).toBe(signed.ticketKey.thumbprint());
+    expect(again?.ticketKeyPinned).toBe(true);
+    expect(store.held.size).toBe(1);
   });
 
-  it("needs the MCP's client registration", async () => {
-    const bare = settingsFrom({}, "/nowhere");
+  it("refuses a response from another authorization server", async () => {
+    const { client, seen, browser } = await network("https://evil.example.test");
     await expect(
-      login(
-        bare,
-        { resolve: async () => resolved },
-        { identifier: "x", openBrowser: false, showUrl: () => {} },
-      ),
-    ).rejects.toThrow("Set HAPPYPROTO_CLIENT_KEY and HAPPYPROTO_OAUTH_CLIENT_ID");
+      login(client, {
+        handle: HANDLE,
+        redirect: { kind: "loopback" },
+        openBrowser: false,
+        showUrl: browser,
+      }),
+    ).rejects.toThrow("came from https://evil.example.test, not https://pds.example.test");
+    expect(seen.registration).toBeUndefined();
+  });
+
+  it("refuses a token issued for another account", async () => {
+    const { client, seen, browser } = await network(PDS, "did:plc:otheraccountaaaaaaaaaaaa");
+    await expect(
+      login(client, {
+        handle: HANDLE,
+        redirect: { kind: "loopback" },
+        openBrowser: false,
+        showUrl: browser,
+      }),
+    ).rejects.toThrow("issued a token for did:plc:otheraccountaaaaaaaaaaaa instead of");
+    expect(seen.registration).toBeUndefined();
+  });
+
+  it("puts the loopback port in state when a relay page carries the callback", async () => {
+    const { client, seen } = await network();
+    const pending = login(client, {
+      handle: HANDLE,
+      redirect: { kind: "relay", url: "https://relay.example.test/cb" },
+      openBrowser: false,
+      showUrl: () => {},
+    });
+    pending.catch(() => {});
+    await expect.poll(() => seen.par).toBeDefined();
+    expect(seen.par!.get("redirect_uri")).toBe("https://relay.example.test/cb");
+    expect(seen.par!.get("state")).toMatch(/^\d+\.[0-9a-f]{32}$/);
+  });
+
+  it("needs the MCP's client registration", () => {
+    expect(() => clientOf(settingsFrom({}, "/nowhere"))).toThrow(
+      "Set HAPPYPROTO_CLIENT_KEY and HAPPYPROTO_OAUTH_CLIENT_ID",
+    );
   });
 });
 
-describe("the stored session", () => {
-  it("round-trips through a file only its owner can read", async () => {
+describe("session storage", () => {
+  it("keeps everything in one secret, in a file only its owner can read", async () => {
     const dir = await mkdtemp(join(tmpdir(), "hpmcp-"));
     try {
       const store = fileStore(join(dir, "config"));
-      const session = {
-        apiUrl: API,
-        did: DID,
-        handle: null,
-        scopes: "atproto",
-        accessToken: "at-1",
-        dpopKey: await P256Key.generate(),
-        ticketKey: await P256Key.generate(),
-        ticketKeyPinned: true,
-      };
-      await saveSession(store, session);
-      const back = await loadSession(store, API);
-      expect(back?.ticketKey.thumbprint()).toBe(session.ticketKey.thumbprint());
-      expect(back?.dpopKey.thumbprint()).toBe(session.dpopKey.thumbprint());
-      expect(await loadSession(store, "https://other.example.test")).toBeNull();
+      const storage = new SessionStorage(store, API);
+      await storage.set("a", "1");
+      await storage.set("b", "2");
+      await storage.delete("a");
+      expect(await new SessionStorage(store, API).keys()).toEqual(["b"]);
       const file = join(dir, "config", `session-${Buffer.from(API).toString("base64url")}.json`);
       expect((await stat(file)).mode & 0o777).toBe(0o600);
       expect((await stat(join(dir, "config"))).mode & 0o777).toBe(0o700);
-      await store.delete(API);
-      expect(await loadSession(store, API)).toBeNull();
+      await storage.clear();
+      expect(await new SessionStorage(store, API).get("b")).toBeNull();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -186,7 +228,6 @@ describe("settings", () => {
     expect(s).toMatchObject({
       apiUrl: "http://localhost:5352",
       oauthRedirect: { kind: "relay", url: "https://relay.example.test/cb" },
-      oauthClientAuth: "assertion",
       configDir: "/x/happyproto-mcp",
       store: "auto",
     });
