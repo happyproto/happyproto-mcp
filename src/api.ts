@@ -10,6 +10,8 @@ export interface HappyProtoApiOptions {
   url: string;
   /** Loaded on first use, so the server starts, and says what's wrong, before anyone signs in. */
   session: () => Promise<ApiSession>;
+  /** After a 401: whether a different session is now held, such as one from signing in again. */
+  renew?: () => Promise<boolean>;
   sleep?: (ms: number) => Promise<void>;
   limiter?: Limiter;
 }
@@ -21,12 +23,14 @@ const MAX_RETRY_AFTER_SECS = 10;
 export class HappyProtoApi {
   readonly url: string;
   readonly #session: () => Promise<ApiSession>;
+  readonly #renew: (() => Promise<boolean>) | undefined;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #limiter: Limiter;
 
   constructor(o: HappyProtoApiOptions) {
     this.url = o.url.replace(/\/+$/, "");
     this.#session = o.session;
+    this.#renew = o.renew;
     this.#sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     // Not the admin clients' limiter: a ticket is fetched from inside one of their slots.
     this.#limiter = o.limiter ?? new Limiter(4);
@@ -48,7 +52,8 @@ export class HappyProtoApi {
   }
 
   async #send<T>(method: "GET" | "POST", path: string, body: string | undefined): Promise<T> {
-    const session = await this.#session();
+    let session = await this.#session();
+    let renewed = false;
     for (let attempt = 0; ; attempt++) {
       let response: Response;
       try {
@@ -75,6 +80,13 @@ export class HappyProtoApi {
         const wait = Number(response.headers.get("retry-after") ?? "");
         if (Number.isFinite(wait) && wait >= 0 && wait <= MAX_RETRY_AFTER_SECS) {
           await this.#sleep(Math.ceil(wait) * 1000);
+          continue;
+        }
+      }
+      if (response.status === 401 && !renewed && this.#renew) {
+        renewed = true;
+        if (await this.#renew()) {
+          session = await this.#session();
           continue;
         }
       }

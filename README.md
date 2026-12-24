@@ -4,25 +4,54 @@ An [MCP](https://modelcontextprotocol.io) server for a HappyProto account. It le
 
 Every project is a managed HappyView instance, so the server also offers all of [`@happyview/mcp`](../happyview-mcp)'s tools, each taking a `project`. Those reach the instance with short-lived management tickets from HappyProto, so there are no per-instance API keys to make or keep.
 
+## Install
+
+The package isn't published yet. From a checkout:
+
+```sh
+npm install
+npm run build
+```
+
+That writes `dist/happyproto-mcp.mjs`, which runs on Node 22.20 or later.
+
 ## Sign in
 
 ```sh
 happyproto-mcp login alice.example.com
 ```
 
-This opens your browser to sign in with your atproto account, the same way the dashboard does. The session goes in the OS keychain, or in a file only you can read when there's no keychain (`HAPPYPROTO_CREDENTIAL_STORE=file` forces the file). Signing in also makes a ticket key, which HappyProto pins to the session: management tickets only ever bind to it.
+This opens your browser to sign in with your atproto account, through HappyProto's HappyView, as the dashboard does. `--no-browser` prints the link instead of opening it.
 
-`happyproto-mcp status` says who's signed in, and `happyproto-mcp logout` forgets the session.
+Signing in also makes a ticket key, which HappyProto pins to the session. The project tools reach each project's instance with management tickets that last a minute and only work with that key, so there are no per-instance API keys to make or keep.
+
+The session goes in the OS keychain, or in a file only you can read when there's no keychain (`HAPPYPROTO_CREDENTIAL_STORE=file` forces the file). `happyproto-mcp status` says who's signed in, and `happyproto-mcp logout` signs out and forgets the session. If you sign in again while the server runs, it switches to the new session the next time a call is refused.
 
 ## Use it
 
 ```sh
-claude mcp add happyproto -- npx -y @happyproto/mcp
+claude mcp add happyproto -- node /path/to/dist/happyproto-mcp.mjs
 ```
 
-By default the server only reads. `--allow-writes` adds starting a project, retrying a failed change, and the HappyView writes. `--allow-destructive` adds stopping, upgrading, re-planning, creating, and deleting projects, and the HappyView destructive tools. Every destructive tool asks the person first, through the MCP client when it can ask, or with a preview and a one-use confirm token when it can't. `--audit-log <path>` appends one JSON line per write or destructive call.
+### Tiers
 
-The server never pays for anything. When a new project needs a card, `project_create` answers a Checkout link for the person to open. Accepting terms happens only in the dashboard.
+The server offers three tiers of tools. Tools outside the tiers you allow aren't listed at all.
+
+| Flag | Adds |
+|------|------|
+| (none) | Reads: the account, notifications, organizations, plans, projects, usage, metrics, logs, changes, domains, billing, and operations, and every HappyView read. |
+| `--allow-writes` | Starting a project, retrying a failed change, and the HappyView writes. |
+| `--allow-destructive` | Stopping, upgrading, re-planning, creating, and deleting projects, and the HappyView destructive tools. Implies `--allow-writes`. |
+
+Your own role still applies on top: a project member can't do what only its owner can. `--audit-log <path>` appends one JSON line per write or destructive call, with the tool, the target, and the outcome but no argument values.
+
+## Safety
+
+- Every destructive tool asks the person first. When the MCP client can ask questions itself, the server asks there. Otherwise the first call answers a preview and a confirm token, and the change happens only when the call is repeated with that token. A token works once, for that exact call, for 5 minutes, and a confirmed project change acts on the project the preview named, even if a slug changes hands in between.
+- The server never pays for anything. When a new project needs a card, `project_create` answers a Checkout link for the person to open themselves. Only the person accepts terms, in the dashboard.
+- It never shows secrets: tokens, keys, script variable values, and plugin secrets stay out of the conversation, and instance settings show values only for the settings HappyView documents.
+- Records, events, logs, and dead letters are written by people on the network. The server returns them as data and tells the agent not to follow instructions inside them.
+- Sign-in checks that the response came from the authorization server it asked, and that the token names the account signing in.
 
 ## Settings
 

@@ -143,6 +143,11 @@ export class SessionStorage implements StorageAdapter {
     await this.#store.set(this.#account, JSON.stringify(entries));
   }
 
+  /** Forget what was read, so the next read sees a session saved by another process. */
+  reload(): void {
+    this.#entries = undefined;
+  }
+
   async keys(): Promise<string[]> {
     return Object.keys(await this.#load());
   }

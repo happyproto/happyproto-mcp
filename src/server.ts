@@ -18,7 +18,7 @@ import { VERSION } from "./version.ts";
 
 export interface ServerOptions {
   api: HappyProtoApi;
-  /** The key HappyProto pinned to the session, which management tickets bind to. */
+  /** The key HappyProto pinned to the current session, which management tickets bind to. */
   ticketKey: () => Promise<P256Key>;
   tiers: ReadonlySet<Tier>;
   audit?: Audit;
@@ -49,9 +49,7 @@ export function createHappyProtoServer(options: ServerOptions): McpServer {
     const { id } = await findProject(options.api, String(args.project ?? ""));
     let admin = managed.get(id);
     if (!admin) {
-      admin = options
-        .ticketKey()
-        .then((key) => managedInstance(options.api, id, key, options.fetch));
+      admin = managedInstance(options.api, id, options.ticketKey, options.fetch);
       managed.set(id, admin);
       admin.catch(() => managed.delete(id));
     }

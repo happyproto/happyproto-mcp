@@ -16,6 +16,8 @@ interface Ticket {
 interface Held extends Ticket {
   /** By the local clock: when to fetch a new one. */
   staleAt: number;
+  /** The key the ticket binds to, which signs its request proofs. */
+  key: P256Key;
 }
 
 function ticketTimes(ticket: string): { iat: number; exp: number } | undefined {
@@ -39,7 +41,7 @@ function ticketTimes(ticket: string): { iat: number; exp: number } | undefined {
 export class TicketCredentials implements Credentials {
   readonly #api: HappyProtoApi;
   readonly #instance: string;
-  readonly #ticketKey: P256Key;
+  readonly #ticketKey: () => Promise<P256Key>;
   readonly #now: () => number;
   #held: Promise<Held> | undefined;
   /** HappyProto's clock minus ours, learnt from each ticket's iat. */
@@ -48,7 +50,7 @@ export class TicketCredentials implements Credentials {
   constructor(
     api: HappyProtoApi,
     instance: string,
-    ticketKey: P256Key,
+    ticketKey: () => Promise<P256Key>,
     now: () => number = Date.now,
   ) {
     this.#api = api;
@@ -59,8 +61,9 @@ export class TicketCredentials implements Credentials {
 
   async #fetch(): Promise<Held> {
     const session = await this.#api.session();
+    const key = await this.#ticketKey();
     const proof = await keyProof(
-      this.#ticketKey,
+      key,
       this.#api.url,
       TICKET_METHOD,
       await session.dpopKeyThumbprint(),
@@ -76,10 +79,11 @@ export class TicketCredentials implements Credentials {
       this.#skewMs = times.iat * 1000 - receivedAt;
       return {
         ...ticket,
+        key,
         staleAt: receivedAt + (times.exp - times.iat) * 1000 - REFRESH_BEFORE_MS,
       };
     }
-    return { ...ticket, staleAt: ticket.expiresAt * 1000 - this.#skewMs - REFRESH_BEFORE_MS };
+    return { ...ticket, key, staleAt: ticket.expiresAt * 1000 - this.#skewMs - REFRESH_BEFORE_MS };
   }
 
   async ticket(): Promise<Held> {
@@ -98,8 +102,8 @@ export class TicketCredentials implements Credentials {
   }
 
   async headers(req: OutgoingRequest): Promise<Record<string, string>> {
-    const { ticket } = await this.ticket();
-    const proof = await this.#ticketKey.sign(TICKET_PROOF_TYP, {
+    const { ticket, key } = await this.ticket();
+    const proof = await key.sign(TICKET_PROOF_TYP, {
       htm: req.method,
       htu: `${req.url.origin}${req.url.pathname}`,
       hq: sha256b64url(req.url.search.replace(/^\?/, "")),
@@ -122,7 +126,7 @@ export class TicketCredentials implements Credentials {
 export async function managedInstance(
   api: HappyProtoApi,
   instance: string,
-  ticketKey: P256Key,
+  ticketKey: () => Promise<P256Key>,
   fetchFn?: typeof fetch,
 ): Promise<AdminClient> {
   const credentials = new TicketCredentials(api, instance, ticketKey);
