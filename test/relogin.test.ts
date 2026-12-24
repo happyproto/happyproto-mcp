@@ -75,6 +75,7 @@ describe("signing in again while the server runs", () => {
         ticket: ticketFor(now, 60, `t${asked.length}`),
         expiresAt: now + 60,
         audience: "a",
+        role: "member",
         url: INSTANCE,
       });
     }) as typeof fetch;
@@ -87,7 +88,7 @@ describe("signing in again while the server runs", () => {
     const first = await P256Key.generate();
     const second = await P256Key.generate();
     let key = first;
-    const credentials = new TicketCredentials(api, "instance-id", async () => key);
+    const credentials = new TicketCredentials(api, "instance-id", async () => key, "member");
     const request = {
       method: "GET" as const,
       url: new URL(`${INSTANCE}/admin/stats`),

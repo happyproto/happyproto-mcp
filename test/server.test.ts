@@ -12,6 +12,7 @@ import {
   INSTANCE,
   PROJECT,
   type Route,
+  type Seen,
   ticketFor,
   verified,
 } from "./fake.ts";
@@ -151,12 +152,13 @@ describe("account API", () => {
 
 const now = Math.floor(Date.now() / 1000);
 const routes = (tickets: string[]) => ({
-  [`POST /xrpc/${TICKET_METHOD}`]: () => ({
+  [`POST /xrpc/${TICKET_METHOD}`]: (s: Seen) => ({
     body: {
       ticket: tickets.shift() ?? ticketFor(now, 60, "spare"),
       expiresAt: now + 60,
       audience: `hpy:instance:${PROJECT.id}`,
       url: INSTANCE,
+      role: JSON.parse(s.body!).maxRole,
     },
   }),
 });
@@ -206,6 +208,7 @@ describe("managed instances", () => {
           expiresAt: now + 1,
           audience: `hpy:instance:${PROJECT.id}`,
           url: urls.length > 1 ? urls.shift()! : urls[0]!,
+          role: "member",
         },
       }),
       "GET instance /admin/lexicons": { body: { lexicons: [] } },
@@ -213,8 +216,10 @@ describe("managed instances", () => {
     });
     const call = () =>
       client.callTool({ name: "lexicons_list", arguments: { project: "my-appview" } });
-    expect((await call()).isError).toBeFalsy();
-    expect((await call()).isError).toBeFalsy();
+    const a = await call();
+    expect(a.isError, text(a)).toBeFalsy();
+    const b = await call();
+    expect(b.isError, text(b)).toBeFalsy();
     const origins = seen
       .filter((s) => s.url.pathname === "/admin/lexicons")
       .map((s) => s.url.origin);
@@ -320,6 +325,96 @@ describe("managed instances", () => {
       `HV-Ticket ${second}`,
     ]);
     expect(tickets()).toBe(2);
+  });
+
+  it("asks for the role each tier needs and keeps a ticket per tier", async () => {
+    const { client, seen } = await connect(
+      {
+        ...routes([]),
+        "GET instance /admin/lexicons": { body: { lexicons: [] } },
+        "GET instance /admin/lexicons/com.example.post": { status: 404, body: {} },
+        "POST instance /admin/lexicons": { body: { id: "com.example.post" } },
+        "GET instance /admin/lexicons/com.example.post/record-count": { body: { count: 0 } },
+        "GET instance /admin/project": { status: 404, body: { error: "NoProject" } },
+        "DELETE instance /admin/lexicons/com.example.post": { status: 202, body: { job_id: "j" } },
+      },
+      ["read", "write", "destructive"],
+    );
+    const project = { project: "my-appview" };
+    await client.callTool({ name: "lexicons_list", arguments: project });
+    await client.callTool({ name: "lexicons_list", arguments: project });
+    const put = await client.callTool({
+      name: "lexicon_put",
+      arguments: { ...project, lexicon: { lexicon: 1, id: "com.example.post", defs: {} } },
+    });
+    expect(put.isError, text(put)).toBeFalsy();
+    const ask = await client.callTool({
+      name: "lexicon_delete",
+      arguments: { ...project, id: "com.example.post" },
+    });
+    const del = await client.callTool({
+      name: "lexicon_delete",
+      arguments: { ...project, id: "com.example.post", confirm: out(ask).confirm },
+    });
+    expect(del.isError, text(del)).toBeFalsy();
+    const asked = seen
+      .filter((s) => s.url.pathname.endsWith(TICKET_METHOD))
+      .map((s) => JSON.parse(s.body!).maxRole);
+    expect(asked).toEqual(["member", "deployer", "admin"]);
+  });
+
+  const answering = (body: Record<string, unknown>) => ({
+    [`POST /xrpc/${TICKET_METHOD}`]: {
+      body: {
+        ticket: ticketFor(now),
+        expiresAt: now + 60,
+        audience: `hpy:instance:${PROJECT.id}`,
+        url: INSTANCE,
+        ...body,
+      },
+    },
+    "GET instance /admin/lexicons": { body: { lexicons: [] } },
+  });
+
+  for (const [what, body] of [
+    ["a higher role", { role: "admin" }],
+    ["a higher limit", { maxRole: "deployer" }],
+    ["no limit at all", {}],
+    ["an unknown role", { role: "owner" }],
+  ] as const) {
+    it(`sends nothing when the ticket comes back with ${what}`, async () => {
+      const { client, seen } = await connect(answering(body));
+      const r = await client.callTool({
+        name: "lexicons_list",
+        arguments: { project: "my-appview" },
+      });
+      expect(r.isError).toBe(true);
+      expect(text(r)).toMatch(/^TicketRoleMismatch: .*limited to member/);
+      expect(seen.some((s) => s.url.origin === INSTANCE)).toBe(false);
+    });
+  }
+
+  it("accepts a ticket limited below the tier's cap", async () => {
+    const { client } = await connect(answering({ maxRole: "member" }), ["read", "write"]);
+    const r = await client.callTool({
+      name: "lexicons_list",
+      arguments: { project: "my-appview" },
+    });
+    expect(r.isError, text(r)).toBeFalsy();
+  });
+
+  it("explains a release too old for limited tickets", async () => {
+    const { client } = await connect({
+      [`POST /xrpc/${TICKET_METHOD}`]: {
+        status: 409,
+        body: { error: "UnsupportedRelease", message: "release predates role tickets" },
+      },
+    });
+    const r = await client.callTool({ name: "jobs_list", arguments: { project: "my-appview" } });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toMatch(
+      /^UnsupportedRelease: .*3\.0\.0-beta\.43 or later, or 3\.0\.0-beta\.52/,
+    );
   });
 
   it("says why when HappyProto won't issue a ticket", async () => {

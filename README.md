@@ -43,7 +43,7 @@ The server offers three tiers of tools. Tools outside the tiers you allow aren't
 | `--allow-writes` | Starting a project, retrying a failed change, and the HappyView writes. |
 | `--allow-destructive` | Stopping, upgrading, re-planning, creating, and deleting projects, and the HappyView destructive tools. Implies `--allow-writes`. |
 
-Your own role still applies on top: a project member can't do what only its owner can. `--audit-log <path>` appends one JSON line per write or destructive call, with the tool, the target, and the outcome but no argument values.
+Your own role still applies on top: a project member can't do what only its owner can. Each project tool also asks HappyProto for a management ticket limited to its tier: `member` for reads, `deployer` for writes, and `admin` for destructive tools. A tool whose ticket comes back allowing more doesn't run. Reading instance settings needs HappyView's `settings:manage` permission, which a member ticket doesn't carry, so `settings_list` answers Forbidden with only reads allowed. Limited tickets need HappyView 3.0.0-beta.43 or later on the project, or beta.52 or later for members of the instance's team. `--audit-log <path>` appends one JSON line per write or destructive call, with the tool, the target, and the outcome but no argument values.
 
 ## Safety
 

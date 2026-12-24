@@ -11,7 +11,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { HappyProtoApi } from "./api.ts";
 import type { P256Key } from "./auth/keys.ts";
-import { managedInstance } from "./tickets.ts";
+import { managedInstance, ROLE_FOR_TIER } from "./tickets.ts";
 import { findProject, projectRef } from "./tools/common.ts";
 import { HAPPYPROTO_TOOLS } from "./tools/index.ts";
 import { VERSION } from "./version.ts";
@@ -52,28 +52,35 @@ export function createHappyProtoServer(options: ServerOptions): McpServer {
   });
 
   const managed = new Map<string, () => Promise<AdminClient>>();
-  const resolve = async (args: Record<string, unknown>) => {
+  const resolveAt = (tier: Tier) => async (args: Record<string, unknown>) => {
     const { id } = await findProject(options.api, String(args.project ?? ""));
-    let admin = managed.get(id);
+    const key = `${id} ${tier}`;
+    let admin = managed.get(key);
     if (!admin) {
-      admin = managedInstance(options.api, id, options.ticketKey, {
+      admin = managedInstance(options.api, id, options.ticketKey, ROLE_FOR_TIER[tier], {
         ...(options.fetch ? { fetch: options.fetch } : {}),
         ...(options.insecure ? { insecure: true } : {}),
       });
-      managed.set(id, admin);
+      managed.set(key, admin);
     }
     return admin();
   };
-  registerTools(server, HAPPYVIEW_TOOLS, {
-    tiers: options.tiers,
-    resolve,
-    scope: {
-      input: { project: projectRef },
-      describe: "It acts on the HappyView instance of the project named.",
-    },
-    confirmations,
-    ...audit,
-  });
+  for (const tier of ["read", "write", "destructive"] as const) {
+    registerTools(
+      server,
+      HAPPYVIEW_TOOLS.filter((t) => t.tier === tier),
+      {
+        tiers: options.tiers,
+        resolve: resolveAt(tier),
+        scope: {
+          input: { project: projectRef },
+          describe: "It acts on the HappyView instance of the project named.",
+        },
+        confirmations,
+        ...audit,
+      },
+    );
+  }
   registerPrompts(server, {
     subject: (args) => `project ${args.project ?? ""}`,
     args: { project: z.string().describe("The project's slug.") },
