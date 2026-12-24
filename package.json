@@ -3,6 +3,14 @@
   "version": "0.0.0",
   "description": "An MCP server for your HappyProto account and the projects in it",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/happyproto/happyproto-mcp.git"
+  },
+  "homepage": "https://github.com/happyproto/happyproto-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/happyproto/happyproto-mcp/issues"
+  },
   "type": "module",
   "private": true,
   "bin": {

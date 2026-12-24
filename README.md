@@ -2,7 +2,7 @@
 
 An [MCP](https://modelcontextprotocol.io) server for a HappyProto account. It lets an agent read the account, its organizations, plans, and projects, and each project's usage, metrics, logs, and changes. When you allow it, the agent can also start, stop, upgrade, re-plan, create, and delete projects.
 
-Every project is a managed HappyView instance, so the server also offers all of [`@happyview/mcp`](../happyview-mcp)'s tools, each taking a `project`. Those reach the instance with short-lived management tickets from HappyProto, so there are no per-instance API keys to make or keep.
+Every project is a managed HappyView instance, so the server also offers all of [`@happyview/mcp`](https://github.com/happyproto/happyview-mcp)'s tools, each taking a `project`. Those reach the instance with short-lived management tickets from HappyProto, so there are no per-instance API keys to make or keep.
 
 ## Install
 
@@ -72,7 +72,7 @@ npm install
 npm run check
 ```
 
-The tests run against fakes. `test/integration.test.ts` also runs the HappyView tools through real management tickets, against a local instance that trusts a test issuer:
+The tests run against fakes. `@happyview/mcp` comes from a checkout of [happyproto/happyview-mcp](https://github.com/happyproto/happyview-mcp) next to this one, until it's published. `test/integration.test.ts` also runs the HappyView tools through real management tickets, against a local instance that trusts a test issuer:
 
 ```sh
 export HPMCP_DATA=/path/to/the/instance/data
