@@ -1,0 +1,8 @@
+# With ../happyview-mcp/test/stack/compose.yml: makes the local instance trust
+# tickets from a test issuer, as a HappyProto-managed instance trusts HappyProto.
+services:
+  happyview:
+    environment:
+      MANAGEMENT_TICKET_ISSUER: https://api.example.test
+      MANAGEMENT_TICKET_AUDIENCE: hpy:instance:0b6c3c1e-8f00-4a59-9a43-2d8f6f0d2a11
+      MANAGEMENT_TICKET_JWKS: ${HPMCP_TICKET_JWKS:?run test/stack/issuer.ts and set HPMCP_TICKET_JWKS to what it prints}

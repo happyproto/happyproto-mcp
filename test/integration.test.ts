@@ -1,0 +1,169 @@
+import { createHash, webcrypto } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { Limiter } from "@happyview/mcp";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { beforeAll, describe, expect, it } from "vitest";
+import { HappyProtoApi } from "../src/api.ts";
+import { P256Key } from "../src/auth/keys.ts";
+import { createHappyProtoServer } from "../src/server.ts";
+import { TICKET_METHOD } from "../src/tickets.ts";
+import { verified } from "./fake.ts";
+
+// A fake HappyProto issuing real tickets to a local HappyView that trusts it
+// (test/stack/tickets.yml). Runs only when that instance is up.
+const url = process.env.HPMCP_URL;
+const issuerPath = process.env.HPMCP_ISSUER;
+const live = describe.skipIf(!url || !issuerPath);
+
+const API = "https://api.example.test";
+const SUPER = "did:plc:fixturesuper000000000000";
+const PROJECT_ID = "0b6c3c1e-8f00-4a59-9a43-2d8f6f0d2a11";
+const NSID = "test.hpmcp.ticketed";
+
+const b64 = (b: string | Uint8Array) => Buffer.from(b).toString("base64url");
+
+async function issuer() {
+  const { kid, ...jwk } = JSON.parse(readFileSync(issuerPath!, "utf8")) as JsonWebKey & {
+    kid: string;
+  };
+  const key = await webcrypto.subtle.importKey(
+    "jwk",
+    jwk,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+  return async (claims: Record<string, unknown>) => {
+    const input = `${b64(JSON.stringify({ alg: "ES256", typ: "hv-ticket+jwt", kid }))}.${b64(JSON.stringify(claims))}`;
+    const sig = await webcrypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      Buffer.from(input),
+    );
+    return `${input}.${b64(new Uint8Array(sig))}`;
+  };
+}
+
+live("against a local HappyView that trusts a test issuer", { timeout: 60_000 }, () => {
+  let connect: (role?: "admin" | "deployer" | "member") => Promise<Client>;
+  const issued: Record<string, unknown>[] = [];
+
+  beforeAll(async () => {
+    const sign = await issuer();
+    const dpopKey = await P256Key.generate();
+    const ticketKey = await P256Key.generate();
+    connect = async (role) => {
+      const fakeApi = (async (input: URL | RequestInfo, init?: RequestInit) => {
+        const u = new URL(String(input));
+        if (u.pathname === "/xrpc/at.happyproto.server.listInstances") {
+          return Response.json({
+            instances: [{ id: PROJECT_ID, slug: "local", url, plan: "test", state: "running" }],
+          });
+        }
+        if (u.pathname === `/xrpc/${TICKET_METHOD}`) {
+          const { keyProof } = JSON.parse(String(init?.body)) as { keyProof: string };
+          const proof = await verified(keyProof);
+          expect(proof.claims).toMatchObject({
+            aud: API,
+            lxm: TICKET_METHOD,
+            dpop_jkt: dpopKey.thumbprint(),
+          });
+          const { x, y } = proof.header.jwk;
+          const jkt = createHash("sha256")
+            .update(`{"crv":"P-256","kty":"EC","x":"${x}","y":"${y}"}`)
+            .digest("base64url");
+          const iat = Math.floor(Date.now() / 1000);
+          const claims = {
+            iss: API,
+            sub: SUPER,
+            aud: `hpy:instance:${PROJECT_ID}`,
+            cnf: { jkt },
+            iat,
+            exp: iat + 60,
+            jti: crypto.randomUUID(),
+            v: role ? 2 : 1,
+            ...(role ? { role } : {}),
+          };
+          issued.push(claims);
+          return Response.json({
+            ticket: await sign(claims),
+            expiresAt: iat + 60,
+            audience: claims.aud,
+            url,
+          });
+        }
+        return Response.json({ error: "NotFound" }, { status: 404 });
+      }) as typeof fetch;
+      const api = new HappyProtoApi({
+        url: API,
+        clientKey: "hvc_test",
+        session: async () => ({ accessToken: "access-token", dpopKey }),
+        fetch: fakeApi,
+        limiter: new Limiter(4),
+      });
+      const server = createHappyProtoServer({
+        api,
+        ticketKey: async () => ticketKey,
+        tiers: new Set(["read", "write", "destructive"]),
+      });
+      const client = new Client({ name: "integration", version: "0" });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(a), client.connect(b)]);
+      return client;
+    };
+  });
+
+  const text = (r: unknown) => (r as { content: { text: string }[] }).content[0]!.text;
+  const failed = (r: unknown) => (r as { isError?: boolean }).isError === true;
+  const out = (r: unknown) =>
+    (r as { structuredContent: { status: string; confirm?: string } }).structuredContent;
+
+  it("reads the instance as the ticket's user", async () => {
+    const client = await connect();
+    const r = await client.callTool({ name: "instance_overview", arguments: { project: "local" } });
+    expect(failed(r), text(r)).toBe(false);
+    const settings = await client.callTool({
+      name: "settings_list",
+      arguments: { project: "local" },
+    });
+    expect(failed(settings), text(settings)).toBe(false);
+    expect(issued).toHaveLength(1);
+  });
+
+  it("writes and deletes with ticket proofs over request bodies", async () => {
+    const client = await connect();
+    const lexicon = {
+      lexicon: 1,
+      id: NSID,
+      defs: { main: { type: "record", key: "tid", record: { type: "object", properties: {} } } },
+    };
+    const put = await client.callTool({
+      name: "lexicon_put",
+      arguments: { project: "local", lexicon },
+    });
+    expect(failed(put), text(put)).toBe(false);
+    const ask = await client.callTool({
+      name: "lexicon_delete",
+      arguments: { project: "local", id: NSID },
+    });
+    expect(out(ask).status).toBe("confirmation_required");
+    const done = await client.callTool({
+      name: "lexicon_delete",
+      arguments: { project: "local", id: NSID, confirm: out(ask).confirm },
+    });
+    expect(failed(done), text(done)).toBe(false);
+  });
+
+  it("holds a member's ticket to a member's permissions", async () => {
+    const client = await connect("member");
+    const read = await client.callTool({ name: "lexicons_list", arguments: { project: "local" } });
+    expect(failed(read), text(read)).toBe(false);
+    const write = await client.callTool({
+      name: "lexicon_put",
+      arguments: { project: "local", lexicon: { lexicon: 1, id: NSID, defs: {} } },
+    });
+    expect(failed(write)).toBe(true);
+    expect(text(write)).toMatch(/^Forbidden/);
+  });
+});
