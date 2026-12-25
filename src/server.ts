@@ -11,7 +11,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { HappyProtoApi } from "./api.ts";
 import type { P256Key } from "./auth/keys.ts";
-import { managedInstance } from "./tickets.ts";
+import { roleFor, TIER_FOR_ROLE } from "./roles.ts";
+import { managedInstance, type TicketRole } from "./tickets.ts";
 import { findProject, projectRef } from "./tools/common.ts";
 import { HAPPYPROTO_TOOLS } from "./tools/index.ts";
 import { VERSION } from "./version.ts";
@@ -52,28 +53,35 @@ export function createHappyProtoServer(options: ServerOptions): McpServer {
   });
 
   const managed = new Map<string, () => Promise<AdminClient>>();
-  const resolve = async (args: Record<string, unknown>) => {
+  const resolveAt = (role: TicketRole) => async (args: Record<string, unknown>) => {
     const { id } = await findProject(options.api, String(args.project ?? ""));
-    let admin = managed.get(id);
+    const key = `${id} ${role}`;
+    let admin = managed.get(key);
     if (!admin) {
-      admin = managedInstance(options.api, id, options.ticketKey, {
+      admin = managedInstance(options.api, id, options.ticketKey, role, {
         ...(options.fetch ? { fetch: options.fetch } : {}),
         ...(options.insecure ? { insecure: true } : {}),
       });
-      managed.set(id, admin);
+      managed.set(key, admin);
     }
     return admin();
   };
-  registerTools(server, HAPPYVIEW_TOOLS, {
-    tiers: options.tiers,
-    resolve,
-    scope: {
-      input: { project: projectRef },
-      describe: "It acts on the HappyView instance of the project named.",
-    },
-    confirmations,
-    ...audit,
-  });
+  for (const role of ["member", "deployer", "admin"] as const) {
+    registerTools(
+      server,
+      HAPPYVIEW_TOOLS.filter((t) => roleFor(t) === role),
+      {
+        tiers: options.tiers.has(TIER_FOR_ROLE[role]) ? options.tiers : new Set(),
+        resolve: resolveAt(role),
+        scope: {
+          input: { project: projectRef },
+          describe: "It acts on the HappyView instance of the project named.",
+        },
+        confirmations,
+        ...audit,
+      },
+    );
+  }
   registerPrompts(server, {
     subject: (args) => `project ${args.project ?? ""}`,
     args: { project: z.string().describe("The project's slug.") },

@@ -63,7 +63,12 @@ live("against a local HappyView that trusts a test issuer", { timeout: 60_000 },
           });
         }
         if (u.pathname === `/xrpc/${TICKET_METHOD}`) {
-          const { keyProof } = JSON.parse(String(init?.body)) as { keyProof: string };
+          const { keyProof, maxRole } = JSON.parse(String(init?.body)) as {
+            keyProof: string;
+            maxRole: "admin" | "deployer" | "member";
+          };
+          const ranks = ["member", "deployer", "admin"];
+          const granted = ranks[Math.min(ranks.indexOf(maxRole), ranks.indexOf(role ?? "admin"))]!;
           const proof = await verified(keyProof);
           expect(proof.claims).toMatchObject({
             aud: API,
@@ -83,8 +88,8 @@ live("against a local HappyView that trusts a test issuer", { timeout: 60_000 },
             iat,
             exp: iat + 60,
             jti: crypto.randomUUID(),
-            v: role ? 2 : 1,
-            ...(role ? { role } : {}),
+            v: 2,
+            role: granted,
           };
           issued.push(claims);
           return Response.json({
@@ -92,6 +97,7 @@ live("against a local HappyView that trusts a test issuer", { timeout: 60_000 },
             expiresAt: iat + 60,
             audience: claims.aud,
             url,
+            role: granted,
           });
         }
         return Response.json({ error: "NotFound" }, { status: 404 });
@@ -127,16 +133,40 @@ live("against a local HappyView that trusts a test issuer", { timeout: 60_000 },
   const out = (r: unknown) =>
     (r as { structuredContent: { status: string; confirm?: string } }).structuredContent;
 
-  it("reads the instance as the ticket's user", async () => {
+  it("reads the instance with a member ticket", async () => {
     const client = await connect();
     const r = await client.callTool({ name: "instance_overview", arguments: { project: "local" } });
     expect(failed(r), text(r)).toBe(false);
-    const settings = await client.callTool({
-      name: "settings_list",
-      arguments: { project: "local" },
-    });
-    expect(failed(settings), text(settings)).toBe(false);
-    expect(issued).toHaveLength(1);
+    expect(issued.map((c) => c.role)).toEqual(["member"]);
+  });
+
+  it("runs every read tool, with a member ticket where that's enough", async () => {
+    const client = await connect();
+    const from = issued.length;
+    const outcomes: Record<string, string> = {};
+    for (const name of [
+      "lexicons_list",
+      "network_lexicons_list",
+      "scripts_list",
+      "script_languages",
+      "script_variables_list",
+      "plugins_list",
+      "plugins_available",
+      "jobs_list",
+      "dead_letters_list",
+      "events_list",
+      "labelers_list",
+      "settings_list",
+      "instance_project_get",
+    ]) {
+      const r = await client.callTool({ name, arguments: { project: "local" } });
+      outcomes[name] = failed(r) ? text(r).split("\n")[0]! : "ok";
+    }
+    expect(
+      Object.values(outcomes).every((o) => o === "ok"),
+      JSON.stringify(outcomes),
+    ).toBe(true);
+    expect(issued.slice(from).map((c) => c.role)).toEqual(["member", "admin"]);
   });
 
   it("writes and deletes with ticket proofs over request bodies", async () => {
@@ -161,6 +191,7 @@ live("against a local HappyView that trusts a test issuer", { timeout: 60_000 },
       arguments: { project: "local", id: NSID, confirm: out(ask).confirm },
     });
     expect(failed(done), text(done)).toBe(false);
+    expect(issued.slice(-2).map((c) => c.role)).toEqual(["deployer", "admin"]);
   });
 
   it("holds a member's ticket to a member's permissions", async () => {
