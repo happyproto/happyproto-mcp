@@ -1,5 +1,11 @@
 export const DEFAULT_API_URL = "https://api.happyproto.at";
 
+/** The HappyProto MCP's own public API client on HappyProto's HappyView. */
+export const BUILT_IN_CLIENT = {
+  clientKey: "hvc_5a674ec78daa2a44da0ea3f7695c8c74",
+  oauthClientId: "https://happyproto.at/oauth/mcp/client-metadata.json",
+} as const;
+
 export type Redirect = { kind: "loopback" } | { kind: "relay"; url: string };
 export type StoreKind = "auto" | "keychain" | "file";
 
@@ -27,10 +33,12 @@ export function settingsFrom(env: Env, home: string): Settings {
   const store = get("HAPPYPROTO_CREDENTIAL_STORE") ?? "auto";
   if (store !== "auto" && store !== "keychain" && store !== "file")
     throw new SettingsError("HAPPYPROTO_CREDENTIAL_STORE must be auto, keychain, or file");
+  const apiUrl = (get("HAPPYPROTO_API_URL") ?? DEFAULT_API_URL).replace(/\/+$/, "");
+  const builtIn = apiUrl === DEFAULT_API_URL ? BUILT_IN_CLIENT : undefined;
   return {
-    apiUrl: (get("HAPPYPROTO_API_URL") ?? DEFAULT_API_URL).replace(/\/+$/, ""),
-    clientKey: get("HAPPYPROTO_CLIENT_KEY"),
-    oauthClientId: get("HAPPYPROTO_OAUTH_CLIENT_ID"),
+    apiUrl,
+    clientKey: get("HAPPYPROTO_CLIENT_KEY") ?? builtIn?.clientKey,
+    oauthClientId: get("HAPPYPROTO_OAUTH_CLIENT_ID") ?? builtIn?.oauthClientId,
     oauthScope: get("HAPPYPROTO_OAUTH_SCOPE") ?? "atproto",
     oauthRedirect:
       redirect === undefined || redirect === "loopback"
@@ -47,7 +55,7 @@ export function settingsFrom(env: Env, home: string): Settings {
 export function clientOf(s: Settings): { clientKey: string; clientId: string } {
   if (!s.clientKey || !s.oauthClientId)
     throw new SettingsError(
-      "Set HAPPYPROTO_CLIENT_KEY and HAPPYPROTO_OAUTH_CLIENT_ID to the HappyProto MCP's API client.",
+      "Set HAPPYPROTO_CLIENT_KEY and HAPPYPROTO_OAUTH_CLIENT_ID to the HappyProto MCP's API client on this HappyProto API. The built-in client only works with https://api.happyproto.at.",
     );
   return { clientKey: s.clientKey, clientId: s.oauthClientId };
 }

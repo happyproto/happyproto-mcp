@@ -21,7 +21,7 @@ That writes `dist/happyproto-mcp.mjs`, which runs on Node 22.20 or later.
 happyproto-mcp login alice.example.com
 ```
 
-This opens your browser to sign in with your atproto account, through HappyProto's HappyView, as the dashboard does. `--no-browser` prints the link instead of opening it.
+This opens your browser to sign in with your atproto account, through HappyProto's HappyView, as the dashboard does. There's nothing to set up first: the server has its HappyProto client built in. `--no-browser` prints the link instead of opening it.
 
 Signing in also makes a ticket key, which HappyProto pins to the session. The project tools reach each project's instance with management tickets that last a minute and only work with that key, so there are no per-instance API keys to make or keep.
 
@@ -60,8 +60,8 @@ Your own role still applies on top: a project member can't do what only its owne
 | Variable | Meaning |
 |----------|---------|
 | `HAPPYPROTO_API_URL` | HappyProto's API. Defaults to `https://api.happyproto.at`. |
-| `HAPPYPROTO_CLIENT_KEY` | This server's API client on HappyProto's HappyView. |
-| `HAPPYPROTO_OAUTH_CLIENT_ID` | Its OAuth client id. |
+| `HAPPYPROTO_CLIENT_KEY` | This server's API client on HappyProto's HappyView. Built in for `https://api.happyproto.at`; set it only for another API. |
+| `HAPPYPROTO_OAUTH_CLIENT_ID` | Its OAuth client id. Built in for `https://api.happyproto.at`, like the key. |
 | `HAPPYPROTO_OAUTH_REDIRECT` | `loopback` (the default), or a relay page's URL. |
 | `HAPPYPROTO_CREDENTIAL_STORE` | `auto` (the default), `keychain`, or `file`. |
 

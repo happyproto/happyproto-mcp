@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { HappyProtoClient } from "../src/auth/client.ts";
 import { P256Key } from "../src/auth/keys.ts";
 import { browserCommand, login } from "../src/auth/login.ts";
-import { clientOf, settingsFrom } from "../src/settings.ts";
+import { BUILT_IN_CLIENT, clientOf, settingsFrom } from "../src/settings.ts";
 import { fileStore, type SecretStore, SessionStorage } from "../src/store.ts";
 import { verified } from "./fake.ts";
 
@@ -211,10 +211,29 @@ describe("login", () => {
       expect(() => browserCommand(bad, "win32"), bad).toThrow();
   });
 
-  it("needs the MCP's client registration", () => {
-    expect(() => clientOf(settingsFrom({}, "/nowhere"))).toThrow(
-      "Set HAPPYPROTO_CLIENT_KEY and HAPPYPROTO_OAUTH_CLIENT_ID",
-    );
+  it("uses the built-in client for HappyProto's own API", () => {
+    expect(clientOf(settingsFrom({}, "/nowhere"))).toEqual({
+      clientKey: BUILT_IN_CLIENT.clientKey,
+      clientId: "https://happyproto.at/oauth/mcp/client-metadata.json",
+    });
+    expect(BUILT_IN_CLIENT.clientKey).toMatch(/^hvc_[0-9a-f]{32}$/);
+  });
+
+  it("lets the environment override the built-in client", () => {
+    const env = {
+      HAPPYPROTO_CLIENT_KEY: "hvc_other",
+      HAPPYPROTO_OAUTH_CLIENT_ID: "https://client.example.test/metadata.json",
+    };
+    expect(clientOf(settingsFrom(env, "/nowhere"))).toEqual({
+      clientKey: "hvc_other",
+      clientId: "https://client.example.test/metadata.json",
+    });
+  });
+
+  it("needs a client registration for any other API", () => {
+    expect(() =>
+      clientOf(settingsFrom({ HAPPYPROTO_API_URL: "https://api.example.test" }, "/nowhere")),
+    ).toThrow("Set HAPPYPROTO_CLIENT_KEY and HAPPYPROTO_OAUTH_CLIENT_ID");
   });
 });
 
