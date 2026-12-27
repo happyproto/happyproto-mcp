@@ -1,0 +1,67 @@
+name: Release
+
+run-name: ${{ (github.event_name == 'push' || inputs.release) && 'Release' || 'Release dry run' }} ${{ github.ref_name }}
+
+# npm trusts only this workflow file to publish, so renaming it breaks releases
+# until the trusted publisher on npmjs.com is updated to match.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish to npm. Unchecked, this is a dry run.
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    # npm refuses provenance from self-hosted runners.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      # The first version is published by hand, so without its tag
+      # semantic-release would try to publish 1.0.0 again.
+      - name: Require the first release's tag
+        run: |
+          if ! git describe --tags --match 'v*' --abbrev=0 > /dev/null 2>&1; then
+            echo "::error::No v* release tag yet. Publish the first version by hand and push its tag before releasing from CI."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v7
+        with:
+          # Bundles npm 11.19.0; trusted publishing needs npm 11.5.1 or later.
+          node-version: '24.20.0'
+          registry-url: 'https://registry.npmjs.org'
+
+      - run: npm ci
+      - run: npm run check
+
+      - name: Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && !inputs.release }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$DRY_RUN" = true ]; then args=(--dry-run); fi
+          npx semantic-release "${args[@]}"
