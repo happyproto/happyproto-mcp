@@ -1,6 +1,6 @@
 {
   "name": "@happyproto/mcp",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "An MCP server for your HappyProto account and the projects in it",
   "license": "MIT",
   "repository": {
@@ -12,7 +12,6 @@
     "url": "https://github.com/happyproto/happyproto-mcp/issues"
   },
   "type": "module",
-  "private": true,
   "bin": {
     "happyproto-mcp": "dist/happyproto-mcp.mjs"
   },
@@ -24,24 +23,32 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "test": "vitest run",
-    "check": "biome check . && tsc --noEmit && node scripts/build.mjs && vitest run"
+    "check": "biome check . && tsc --noEmit && node scripts/build.mjs && vitest run",
+    "prepack": "npm run build"
   },
   "dependencies": {
-    "@happyview/mcp": "file:../happyview-mcp",
-    "@happyview/oauth-client": "1.6.0-beta.1",
-    "@happyview/oauth-client-node": "1.1.0-beta.1",
-    "@modelcontextprotocol/sdk": "1.32.3",
-    "@napi-rs/keyring": "2.1.2",
-    "zod": "4.6.7"
+    "@napi-rs/keyring": "2.1.2"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.7",
+    "@happyview/mcp": "github:happyproto/happyview-mcp#a9916df4d3290bd650def43249693071e79d2ed6",
+    "@happyview/oauth-client": "1.6.0-beta.1",
+    "@happyview/oauth-client-node": "1.1.0-beta.1",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@semantic-release/changelog": "7.0.0",
     "@types/node": "24.19.5",
     "esbuild": "0.28.2",
+    "semantic-release": "25.0.9",
     "typescript": "7.0.2",
-    "vitest": "5.1.0"
+    "vitest": "5.1.0",
+    "zod": "4.6.7"
   },
   "files": [
-    "dist/happyproto-mcp.mjs"
-  ]
+    "dist/happyproto-mcp.mjs",
+    "CHANGELOG.md"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
 }

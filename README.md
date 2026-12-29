@@ -6,32 +6,53 @@ Every project is a managed HappyView instance, so the server also offers all of 
 
 ## Install
 
-The package isn't published yet. From a checkout:
+It runs with `npx` on Node 22.20 or later, so there's nothing to install first:
+
+```sh
+npx -y @happyproto/mcp --help
+```
+
+To run it from a checkout instead, build it and use `node /path/to/dist/happyproto-mcp.mjs` wherever the examples below say `npx -y @happyproto/mcp`:
 
 ```sh
 npm install
 npm run build
 ```
 
-That writes `dist/happyproto-mcp.mjs`, which runs on Node 22.20 or later.
-
 ## Sign in
 
 ```sh
-happyproto-mcp login alice.example.com
+npx -y @happyproto/mcp login alice.example.com
 ```
 
 This opens your browser to sign in with your atproto account, through HappyProto's HappyView, as the dashboard does. There's nothing to set up first: the server has its HappyProto client built in. `--no-browser` prints the link instead of opening it.
 
 Signing in also makes a ticket key, which HappyProto pins to the session. The project tools reach each project's instance with management tickets that last a minute and only work with that key, so there are no per-instance API keys to make or keep.
 
-The session goes in the OS keychain, or in a file only you can read when there's no keychain (`HAPPYPROTO_CREDENTIAL_STORE=file` forces the file). `happyproto-mcp status` says who's signed in, and `happyproto-mcp logout` signs out and forgets the session. If you sign in again while the server runs, it switches to the new session the next time a call is refused.
+The session goes in the OS keychain, or in a file only you can read when there's no keychain (`HAPPYPROTO_CREDENTIAL_STORE=file` forces the file). `npx -y @happyproto/mcp status` says who's signed in, and `npx -y @happyproto/mcp logout` signs out and forgets the session. If you sign in again while the server runs, it switches to the new session the next time a call is refused.
 
 ## Use it
 
+For Claude Code:
+
 ```sh
-claude mcp add happyproto -- node /path/to/dist/happyproto-mcp.mjs
+claude mcp add happyproto -- npx -y @happyproto/mcp
 ```
+
+For clients configured with JSON:
+
+```json
+{
+  "mcpServers": {
+    "happyproto": {
+      "command": "npx",
+      "args": ["-y", "@happyproto/mcp"]
+    }
+  }
+}
+```
+
+Add the tier flags below to the arguments, after the package name.
 
 ### Tiers
 
@@ -72,7 +93,7 @@ npm install
 npm run check
 ```
 
-The tests run against fakes. `@happyview/mcp` comes from a checkout of [happyproto/happyview-mcp](https://github.com/happyproto/happyview-mcp) next to this one, until it's published. `test/integration.test.ts` also runs the HappyView tools through real management tickets, against a local instance that trusts a test issuer:
+The tests run against fakes. `@happyview/mcp` is bundled into the build, so it's a development dependency, pinned to a commit of [happyproto/happyview-mcp](https://github.com/happyproto/happyview-mcp). `test/integration.test.ts` also runs the HappyView tools through real management tickets, against a local instance that trusts a test issuer:
 
 ```sh
 export HPMCP_DATA=/path/to/the/instance/data
@@ -80,3 +101,7 @@ export HPMCP_TICKET_JWKS=$(node test/stack/issuer.ts)
 docker compose -f ../happyview-mcp/test/stack/compose.yml -f test/stack/tickets.yml up -d
 HPMCP_URL=http://127.0.0.1:5351 HPMCP_ISSUER=$HPMCP_DATA/issuer.json npm test
 ```
+
+### Releases
+
+Each merge to `main` releases a new version to npm when its commits call for one. semantic-release reads the [conventional commit](https://www.conventionalcommits.org) messages since the last release: `fix:` makes a patch release, `feat:` a minor one, and a `BREAKING CHANGE:` footer a major one. `docs:`, `test:`, `ci:`, `build:`, and `chore:` commits release nothing. The release workflow tags the version, publishes it with provenance through npm trusted publishing, and writes the GitHub release notes.
