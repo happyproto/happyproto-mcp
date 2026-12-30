@@ -6,7 +6,7 @@ Every project is a managed HappyView instance, so the server also offers all of 
 
 ## Install
 
-It runs with `npx` on Node 22.20 or later, so there's nothing to install first:
+It runs with `npx` on Node 22.20 or later in the 22 line, 24.12 or later in the 24 line, or 25 and up (`^22.20 || ^24.12 || >=25`), so there's nothing to install first:
 
 ```sh
 npx -y @happyproto/mcp --help
@@ -60,9 +60,9 @@ The server offers three tiers of tools. Tools outside the tiers you allow aren't
 
 | Flag | Adds |
 |------|------|
-| (none) | Reads: the account, notifications, organizations, plans, projects, usage, metrics, logs, changes, domains, billing, and operations, and every HappyView read. |
-| `--allow-writes` | Starting a project, retrying a failed change, and the HappyView writes. |
-| `--allow-destructive` | Stopping, upgrading, re-planning, creating, and deleting projects, and the HappyView destructive tools. Implies `--allow-writes`. |
+| (none) | Reads: the account, notifications, organizations, plans, projects, usage, metrics, logs, changes, domains, billing, and operations, and every HappyView read except `settings_list` and `instance_project_get`, which need `--allow-destructive` (see below). |
+| `--allow-writes` | Starting a project, retrying a failed change, and the HappyView writes except `dead_letter_retry` and `job_control`, which need `--allow-destructive` (see below). |
+| `--allow-destructive` | Stopping, upgrading, re-planning, creating, and deleting projects, the HappyView destructive tools, and the four HappyView tools that need an `admin` ticket (see below). Implies `--allow-writes`. |
 
 Your own role still applies on top: a project member can't do what only its owner can. Each project tool also asks HappyProto for a management ticket limited to its tier: `member` for reads, `deployer` for writes, and `admin` for destructive tools. A tool whose ticket comes back allowing more doesn't run. Four tools call routes that HappyView only lets admins use, so they ask for an `admin` ticket and are offered only with `--allow-destructive`: `settings_list` and `instance_project_get` (reads), and `dead_letter_retry` and `job_control` (writes). Limited tickets need HappyView 3.0.0-beta.43 or later on the project, or beta.52 or later for members of the instance's team. `--audit-log <path>` appends one JSON line per write or destructive call, with the tool, the target, and the outcome but no argument values.
 
@@ -85,6 +85,7 @@ Your own role still applies on top: a project member can't do what only its owne
 | `HAPPYPROTO_OAUTH_CLIENT_ID` | Its OAuth client id. Built in for `https://api.happyproto.at`, like the key. |
 | `HAPPYPROTO_OAUTH_REDIRECT` | `loopback` (the default), or a relay page's URL. |
 | `HAPPYPROTO_CREDENTIAL_STORE` | `auto` (the default), `keychain`, or `file`. |
+| `HAPPYPROTO_CONFIG_DIR` | Where the file store lives. Defaults to `$XDG_CONFIG_HOME/happyproto-mcp`, or `~/.config/happyproto-mcp`. |
 
 ## Develop
 
